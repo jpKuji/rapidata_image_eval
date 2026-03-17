@@ -1,0 +1,37 @@
+# PromptELO Configuration
+
+seed:
+  concept: "a cozy coffee shop in winter"  # Base concept to optimize
+  num_initial_variants: 6                   # Prompts to generate in round 1
+
+evolution:
+  num_rounds: 3                             # Total compare rounds
+  top_k: 3                                  # Survivors per round
+  mutations_per_survivor: 1                 # New variants per survivor (keeps pool stable)
+  mutation_temperature: 0.9                 # LLM creativity for mutations
+
+tournament:
+  responses_per_matchup: 25                 # Rapidata human responses per image pair
+  instruction: "Which image is more visually appealing and better captures the mood?"
+
+final_rating:
+  responses_per_image: 25                   # Rapidata responses for Likert scale
+  instruction: "How visually appealing is this image?"
+  scale: ["1: Poor", "2: Below average", "3: Average", "4: Good", "5: Excellent"]
+  language_filter: ["en"]
+
+feedback:
+  top_n: 3                                  # How many top images to get feedback on
+  responses_per_image: 15                   # Free-text responses per image
+  instruction: "What do you like or dislike about this image? Describe in a few sentences."
+  min_characters: 20                        # Minimum response length
+  language_filter: ["en"]
+
+image_generation:
+  model: "grok-imagine-image"
+  base_url: "https://api.x.ai/v1"
+
+llm:
+  provider: "xai"
+  model: "grok-4-1-fast-reasoning"
+  base_url: "https://api.x.ai/v1"
