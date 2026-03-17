@@ -11,60 +11,76 @@ def _make_image(variant_id: str) -> ImageResult:
 class TestParseFreeTextResults:
     """Tests for free-text result parsing."""
 
-    def test_detailed_results_format(self):
-        """Parse from detailedResults (primary format)."""
+    def test_aggregated_results_format(self):
+        """Parse from aggregatedResults (primary format from Rapidata)."""
         results = {
             "results": [
                 {
-                    "detailedResults": [
-                        {"response": "Great colors!", "userId": "u1"},
-                        {"response": "Love the mood", "userId": "u2"},
-                        {"response": "Nice composition", "userId": "u3"},
+                    "aggregatedResults": [
+                        "Great colors!",
+                        "Love the mood",
+                        "Nice composition",
                     ]
                 }
             ]
         }
-        images = [_make_image("v1")]
-        parsed = _parse_free_text_results(results, images)
-
-        assert "v1" in parsed
+        parsed = _parse_free_text_results(results, [_make_image("v1")])
         assert len(parsed["v1"]) == 3
         assert "Great colors!" in parsed["v1"]
 
-    def test_responses_key_fallback(self):
-        """Parse from 'responses' key when detailedResults is absent."""
-        results = {
-            "results": [
-                {
-                    "responses": ["Feedback one", "Feedback two"]
-                }
-            ]
-        }
-        parsed = _parse_free_text_results(results, [_make_image("v1")])
-        assert parsed["v1"] == ["Feedback one", "Feedback two"]
-
-    def test_detailed_results_takes_priority(self):
-        """detailedResults is preferred over responses key."""
-        results = {
-            "results": [
-                {
-                    "detailedResults": [{"response": "from detailed"}],
-                    "responses": ["from responses key"],
-                }
-            ]
-        }
-        parsed = _parse_free_text_results(results, [_make_image("v1")])
-        assert parsed["v1"] == ["from detailed"]
-
-    def test_empty_responses_filtered(self):
-        """Empty response strings are filtered out."""
+    def test_detailed_results_answertext_fallback(self):
+        """Parse from detailedResults with answerText key."""
         results = {
             "results": [
                 {
                     "detailedResults": [
-                        {"response": "Real feedback"},
-                        {"response": ""},
-                        {"response": "More feedback"},
+                        {"answerText": "Great colors!", "userDetails": {}},
+                        {"answerText": "Love the mood", "userDetails": {}},
+                    ]
+                }
+            ]
+        }
+        parsed = _parse_free_text_results(results, [_make_image("v1")])
+        assert len(parsed["v1"]) == 2
+        assert "Great colors!" in parsed["v1"]
+
+    def test_detailed_results_response_key(self):
+        """Parse from detailedResults with legacy 'response' key."""
+        results = {
+            "results": [
+                {
+                    "detailedResults": [
+                        {"response": "Feedback text"},
+                    ]
+                }
+            ]
+        }
+        parsed = _parse_free_text_results(results, [_make_image("v1")])
+        assert parsed["v1"] == ["Feedback text"]
+
+    def test_aggregated_takes_priority(self):
+        """aggregatedResults is preferred over detailedResults."""
+        results = {
+            "results": [
+                {
+                    "aggregatedResults": ["from aggregated"],
+                    "detailedResults": [{"answerText": "from detailed"}],
+                }
+            ]
+        }
+        parsed = _parse_free_text_results(results, [_make_image("v1")])
+        assert parsed["v1"] == ["from aggregated"]
+
+    def test_empty_strings_filtered(self):
+        """Empty and whitespace-only strings are filtered out."""
+        results = {
+            "results": [
+                {
+                    "aggregatedResults": [
+                        "Real feedback",
+                        "",
+                        "   ",
+                        "More feedback",
                     ]
                 }
             ]
@@ -76,8 +92,8 @@ class TestParseFreeTextResults:
         """Parse feedback for multiple images."""
         results = {
             "results": [
-                {"detailedResults": [{"response": "Good image A"}]},
-                {"detailedResults": [{"response": "Good image B"}]},
+                {"aggregatedResults": ["Good image A"]},
+                {"aggregatedResults": ["Good image B"]},
             ]
         }
         images = [_make_image("a"), _make_image("b")]
@@ -96,14 +112,27 @@ class TestParseFreeTextResults:
         parsed = _parse_free_text_results({}, [_make_image("v1")])
         assert parsed["v1"] == []
 
-    def test_non_string_responses_filtered(self):
-        """Non-string entries in 'responses' are filtered out."""
+    def test_non_string_in_aggregated_filtered(self):
+        """Non-string entries in aggregatedResults are filtered out."""
         results = {
             "results": [
                 {
-                    "responses": ["valid text", 42, None, "also valid"]
+                    "aggregatedResults": ["valid text", 42, None, "also valid"]
                 }
             ]
         }
         parsed = _parse_free_text_results(results, [_make_image("v1")])
         assert parsed["v1"] == ["valid text", "also valid"]
+
+    def test_empty_detailed_falls_through(self):
+        """Empty aggregatedResults falls through to detailedResults."""
+        results = {
+            "results": [
+                {
+                    "aggregatedResults": [],
+                    "detailedResults": [{"answerText": "from detailed"}],
+                }
+            ]
+        }
+        parsed = _parse_free_text_results(results, [_make_image("v1")])
+        assert parsed["v1"] == ["from detailed"]

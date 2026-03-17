@@ -56,17 +56,18 @@ def _parse_free_text_results(
         row = result_rows[idx]
         responses = []
 
-        # Try extracting from detailedResults
-        detailed = row.get("detailedResults", [])
-        if detailed:
-            for entry in detailed:
-                text = entry.get("response", "")
-                if text:
-                    responses.append(text)
+        # Try extracting from aggregatedResults (list of strings)
+        aggregated = row.get("aggregatedResults", [])
+        if aggregated:
+            responses = [r for r in aggregated if isinstance(r, str) and r.strip()]
 
-        # Fallback: try 'responses' key directly
-        if not responses and "responses" in row:
-            responses = [r for r in row["responses"] if isinstance(r, str)]
+        # Fallback: try detailedResults (list of dicts with answerText)
+        if not responses:
+            detailed = row.get("detailedResults", [])
+            for entry in detailed:
+                text = entry.get("answerText", "") or entry.get("response", "")
+                if text and text.strip():
+                    responses.append(text)
 
         feedback[img.variant_id] = responses
         logger.info(f"Variant {img.variant_id}: {len(responses)} feedback responses")
