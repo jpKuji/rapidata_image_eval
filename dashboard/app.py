@@ -1,164 +1,348 @@
-"""PromptELO Dashboard — Streamlit app for launching runs and exploring results."""
+"""PromptELO dashboard for launching and reviewing creative-evaluation runs."""
 
 from __future__ import annotations
 
 import os
 import subprocess
 import sys
+import uuid
 
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import yaml
 
 # Add project root to path
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 RUNS_DIR = os.path.join(PROJECT_ROOT, "runs")
 
-from src.state import load_state, RunState
+from src.state import RunState, load_state
 from src.utils import load_config
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 def _list_runs() -> list[dict]:
     """List available runs with basic metadata, most recent first."""
     if not os.path.exists(RUNS_DIR):
         return []
+
     entries = []
     for name in sorted(os.listdir(RUNS_DIR), reverse=True):
         state_path = os.path.join(RUNS_DIR, name, "state.json")
-        if os.path.isfile(state_path):
-            try:
-                state = load_state(os.path.join(RUNS_DIR, name))
-                entries.append({
-                    "run_id": state.run_id,
-                    "concept": state.concept,
-                    "rounds": len(state.rounds),
-                    "total_rounds": state.config.get("evolution", {}).get("num_rounds", "?"),
-                    "variants": len(state.variants),
-                    "has_likert": bool(state.final_likert),
-                    "has_feedback": bool(state.free_text),
-                })
-            except Exception:
-                continue
+        if not os.path.isfile(state_path):
+            continue
+        try:
+            state = load_state(os.path.join(RUNS_DIR, name))
+        except Exception:
+            continue
+
+        entries.append({
+            "run_id": state.run_id,
+            "concept": state.concept,
+            "rounds": len(state.rounds),
+            "total_rounds": state.config.get("evolution", {}).get("num_rounds", "?"),
+            "creatives": len(state.creatives) or len(state.variants),
+            "mode": state.config.get("project", {}).get("review_mode", "generate"),
+            "goal": state.config.get("project", {}).get("evaluation_goal", "scroll_stop"),
+            "has_likert": bool(state.final_likert),
+            "has_feedback": bool(state.free_text),
+        })
     return entries
 
 
 def _load_run(run_id: str) -> RunState | None:
-    """Load a run state, return None on failure."""
     try:
         return load_state(os.path.join(RUNS_DIR, run_id))
     except Exception:
         return None
 
 
-# ---------------------------------------------------------------------------
-# Page: Start / New Run
-# ---------------------------------------------------------------------------
+def _creative_label(state: RunState, creative_id: str) -> str:
+    creative = state.creatives.get(creative_id)
+    if creative:
+        if creative.prompt_text:
+            return creative.prompt_text
+        if creative.caption_text:
+            return creative.caption_text
+        if creative.title:
+            return creative.title
+    variant = state.variants.get(creative_id)
+    if variant:
+        return variant.text
+    return creative_id
+
+
+def _creative_image_path(state: RunState, creative_id: str) -> str | None:
+    if creative_id in state.images:
+        path = state.images[creative_id].local_path
+    else:
+        creative = state.creatives.get(creative_id)
+        path = creative.asset_path if creative else None
+
+    if not path:
+        return None
+    if os.path.isabs(path):
+        return path
+    return os.path.join(PROJECT_ROOT, path)
+
+
+def _creative_generation(state: RunState, creative_id: str) -> int:
+    creative = state.creatives.get(creative_id)
+    if creative:
+        return creative.generation
+    variant = state.variants.get(creative_id)
+    if variant:
+        return variant.generation
+    return 0
+
+
+def _creative_source(state: RunState, creative_id: str) -> str:
+    creative = state.creatives.get(creative_id)
+    if creative:
+        return creative.source
+    return "generated"
+
+
+def _save_uploaded_files(run_dir: str, uploaded_files, creative_type: str) -> list[dict]:
+    uploads_dir = os.path.join(run_dir, "uploads")
+    os.makedirs(uploads_dir, exist_ok=True)
+
+    uploaded_creatives = []
+    for uploaded in uploaded_files:
+        creative_id = uuid.uuid4().hex[:8]
+        safe_name = os.path.basename(uploaded.name)
+        dest_path = os.path.join(uploads_dir, f"{creative_id}_{safe_name}")
+        with open(dest_path, "wb") as f:
+            f.write(uploaded.getbuffer())
+        uploaded_creatives.append({
+            "creative_id": creative_id,
+            "asset_path": dest_path,
+            "title": safe_name,
+            "caption_text": "",
+            "creative_type": creative_type,
+        })
+    return uploaded_creatives
+
+
+def _launch_disabled_reason(review_mode: str, concept: str, uploaded_files) -> str | None:
+    has_concept = bool(concept.strip())
+    has_uploads = bool(uploaded_files)
+
+    if review_mode == "generate" and not has_concept:
+        return "Add a concept to generate creatives."
+    if review_mode == "upload" and not has_uploads:
+        return "Upload at least one creative to review."
+    if review_mode == "hybrid" and not (has_concept or has_uploads):
+        return "Add a concept, upload creatives, or do both."
+    return None
 
 
 def page_start() -> None:
-    """Landing page — describe an image concept and launch a new run."""
+    """Landing page for launching hybrid creative-review runs."""
     st.title("PromptELO")
-    st.markdown("**Evolve the perfect image prompt through human feedback.**")
+    st.markdown("**Review TikTok creatives with real human feedback, or generate and evolve new ones.**")
     st.markdown(
-        "Describe what you want to see. PromptELO will generate diverse prompt variants, "
-        "render them with Grok Imagine, have real humans compare the images, "
-        "and evolve the prompts over multiple rounds until the best one emerges."
+        "Use this for three workflows: generate new creatives, review uploaded creatives, "
+        "or mix both in one run. The default judgment is **scroll-stop** so the crowd focuses on "
+        "which creative is most likely to make someone pause while scrolling."
     )
 
     st.divider()
-
-    # --- New Run ---
     st.header("New Run")
+
     config_path = os.path.join(PROJECT_ROOT, "config.yaml")
-    try:
-        config = load_config(config_path)
-    except Exception:
-        config = {}
+    config = load_config(config_path)
+
+    mode_labels = {
+        "generate": "Generate new creatives",
+        "upload": "Review uploaded creatives",
+        "hybrid": "Hybrid: generated + uploaded",
+    }
+    creative_labels = {
+        "image": "Image",
+        "image_with_text": "Image with text overlay",
+    }
+    goal_labels = {
+        "scroll_stop": "Scroll-stop",
+        "clarity": "Clarity",
+        "install_intent": "Install intent",
+    }
+
+    current_mode = config["project"]["review_mode"]
+    current_creative_type = config["project"]["creative_type"]
+    current_goal = config["project"]["evaluation_goal"]
+
+    review_mode = st.selectbox(
+        "Workflow",
+        options=list(mode_labels.keys()),
+        format_func=lambda key: mode_labels[key],
+        index=list(mode_labels.keys()).index(current_mode),
+        help="Choose whether this run should generate new creatives, review uploaded ones, or mix both.",
+    )
+    creative_type = st.selectbox(
+        "Creative type",
+        options=list(creative_labels.keys()),
+        format_func=lambda key: creative_labels[key],
+        index=list(creative_labels.keys()).index(current_creative_type),
+    )
+    evaluation_goal = st.selectbox(
+        "Main judgment",
+        options=list(goal_labels.keys()),
+        format_func=lambda key: goal_labels[key],
+        index=list(goal_labels.keys()).index(current_goal),
+        help="Keep this focused. One main judgment gives cleaner Rapidata results.",
+    )
 
     concept = st.text_input(
-        "What image do you want to create?",
+        "Concept or creative brief",
         value=config.get("seed", {}).get("concept", ""),
-        placeholder="e.g. a cozy coffee shop in winter",
+        placeholder="e.g. a founder using a budgeting app on a crowded subway",
+        help="Needed for generate mode. Optional in upload mode.",
     )
+
+    uploaded_files = []
+    if review_mode in {"upload", "hybrid"}:
+        uploaded_files = st.file_uploader(
+            "Upload creatives to review",
+            type=["png", "jpg", "jpeg", "webp"],
+            accept_multiple_files=True,
+            help="First version is image-first. Upload static creatives or frames with text overlays.",
+        ) or []
+
     col1, col2, col3 = st.columns(3)
     with col1:
         num_rounds = st.number_input(
-            "Rounds", min_value=1, max_value=10,
+            "Rounds",
+            min_value=1,
+            max_value=10,
             value=config.get("evolution", {}).get("num_rounds", 3),
         )
     with col2:
         num_variants = st.number_input(
-            "Initial variants", min_value=2, max_value=20,
+            "Initial generated variants",
+            min_value=1,
+            max_value=20,
             value=config.get("seed", {}).get("num_initial_variants", 6),
         )
     with col3:
         top_k = st.number_input(
-            "Survivors per round", min_value=1, max_value=10,
+            "Survivors per round",
+            min_value=1,
+            max_value=20,
             value=config.get("evolution", {}).get("top_k", 3),
         )
 
-    dry_run = st.checkbox("Dry run (no Rapidata spend)", value=False)
+    st.subheader("Audience")
+    audience_col1, audience_col2 = st.columns(2)
+    with audience_col1:
+        language_codes = st.text_input(
+            "Language codes",
+            value=",".join(config["project"]["audience"].get("language_filter", ["en"])),
+            help="Comma-separated, for example `en` or `en,de`.",
+        )
+    with audience_col2:
+        country_codes = st.text_input(
+            "Country codes",
+            value=",".join(config["project"]["audience"].get("country_filter", [])),
+            help="Optional. Use ISO country codes like `US` or `DE,AT,CH`.",
+        )
 
-    if st.button("Launch Run", type="primary", disabled=not concept.strip()):
+    use_quality_filter = st.checkbox(
+        "Use higher-quality Rapidata workers",
+        value=False,
+        help="This adds a worker score filter. It can improve signal quality but may reduce speed.",
+    )
+    min_user_score = st.slider(
+        "Minimum worker score",
+        min_value=0.0,
+        max_value=1.0,
+        value=0.7,
+        step=0.05,
+        disabled=not use_quality_filter,
+    )
+
+    preview_orders = st.checkbox(
+        "Open Rapidata preview before collecting responses",
+        value=config["project"]["rapidata"].get("preview_orders", True),
+    )
+    dry_run = st.checkbox("Dry run (skip Rapidata spend)", value=False)
+
+    disabled_reason = _launch_disabled_reason(review_mode, concept, uploaded_files)
+    if disabled_reason:
+        st.info(disabled_reason)
+
+    if st.button("Launch Run", type="primary", disabled=disabled_reason is not None):
+        run_id = uuid.uuid4().hex[:8]
+        run_dir = os.path.join(RUNS_DIR, run_id)
+        os.makedirs(run_dir, exist_ok=True)
+
+        config["project"]["review_mode"] = review_mode
+        config["project"]["creative_type"] = creative_type
+        config["project"]["evaluation_goal"] = evaluation_goal
+        config["project"]["audience"]["language_filter"] = [
+            code.strip() for code in language_codes.split(",") if code.strip()
+        ]
+        config["project"]["audience"]["country_filter"] = [
+            code.strip().upper() for code in country_codes.split(",") if code.strip()
+        ]
+        config["project"]["audience"]["user_score_min"] = min_user_score if use_quality_filter else None
+        config["project"]["audience"]["user_score_max"] = 1.0 if use_quality_filter else None
+        config["project"]["rapidata"]["preview_orders"] = preview_orders
+        config["seed"]["concept"] = concept.strip()
+        config["seed"]["num_initial_variants"] = int(num_variants)
+        config["evolution"]["num_rounds"] = int(num_rounds)
+        config["evolution"]["top_k"] = int(top_k)
+        config["inputs"]["uploaded_creatives"] = _save_uploaded_files(run_dir, uploaded_files, creative_type)
+
+        run_config_path = os.path.join(run_dir, "run_config.yaml")
+        with open(run_config_path, "w") as f:
+            yaml.safe_dump(config, f, sort_keys=False)
+
         cmd = [
-            sys.executable, "-m", "src.main",
-            "--config", config_path,
-            "--rounds", str(num_rounds),
+            sys.executable,
+            "-m",
+            "src.main",
+            "--config",
+            run_config_path,
+            "--run-id",
+            run_id,
+            "--rounds",
+            str(num_rounds),
         ]
         if dry_run:
             cmd.append("--dry-run")
 
-        # Write a temp config override with the user's concept and variant count
-        import yaml
-        config["seed"]["concept"] = concept.strip()
-        config["seed"]["num_initial_variants"] = num_variants
-        config["evolution"]["num_rounds"] = num_rounds
-        config["evolution"]["top_k"] = top_k
-        override_path = os.path.join(PROJECT_ROOT, ".config_override.yaml")
-        with open(override_path, "w") as f:
-            yaml.dump(config, f)
-        cmd[cmd.index(config_path)] = override_path
-
-        st.info(f"Starting run: **{concept}** ({num_rounds} rounds, {num_variants} variants)")
-        st.code(" ".join(cmd))
         subprocess.Popen(cmd, cwd=PROJECT_ROOT)
-        st.success("Run launched in the background! Refresh this page to see progress.")
 
-    # --- Previous Runs ---
+        st.success(f"Run launched: `{run_id}`")
+        st.code(" ".join(cmd))
+        st.query_params["run_id"] = run_id
+
     st.divider()
     st.header("Previous Runs")
     runs = _list_runs()
     if not runs:
-        st.info("No runs yet. Launch one above!")
+        st.info("No runs yet. Launch one above.")
         return
 
     for run in runs:
         total = run["total_rounds"]
         done = run["rounds"]
-        status = "Complete" if (isinstance(total, int) and done >= total and run["has_likert"]) else "In progress..."
+        is_complete = isinstance(total, int) and done >= total and run["has_likert"] and run["has_feedback"]
+        status = "Complete" if is_complete else "In progress..."
 
         col_info, col_action = st.columns([4, 1])
         with col_info:
             st.markdown(
                 f"**`{run['run_id']}`** — {run['concept']}  \n"
-                f"Rounds: {done}/{total} | Variants: {run['variants']} | {status}"
+                f"Mode: {run['mode']} | Goal: {run['goal']} | Rounds: {done}/{total} | "
+                f"Creatives: {run['creatives']} | {status}"
             )
         with col_action:
             if st.button("View", key=f"view_{run['run_id']}"):
                 st.query_params["run_id"] = run["run_id"]
                 st.rerun()
         st.divider()
-
-
-# ---------------------------------------------------------------------------
-# Page: Run Results
-# ---------------------------------------------------------------------------
 
 
 def page_results(run_id: str) -> None:
@@ -171,7 +355,6 @@ def page_results(run_id: str) -> None:
             st.rerun()
         return
 
-    # Sidebar
     if st.sidebar.button("Back to all runs"):
         st.query_params.clear()
         st.rerun()
@@ -179,9 +362,11 @@ def page_results(run_id: str) -> None:
     st.sidebar.divider()
     st.sidebar.markdown(f"**Run:** `{run_id}`")
     st.sidebar.markdown(f"**Concept:** {state.concept}")
+    st.sidebar.markdown(f"**Mode:** {state.config.get('project', {}).get('review_mode', 'generate')}")
+    st.sidebar.markdown(f"**Goal:** {state.config.get('project', {}).get('evaluation_goal', 'scroll_stop')}")
     expected_rounds = state.config.get("evolution", {}).get("num_rounds", "?")
     st.sidebar.markdown(f"**Rounds:** {len(state.rounds)}/{expected_rounds}")
-    st.sidebar.markdown(f"**Variants:** {len(state.variants)}")
+    st.sidebar.markdown(f"**Creatives:** {len(state.creatives) or len(state.variants)}")
 
     is_complete = (
         isinstance(expected_rounds, int)
@@ -194,7 +379,6 @@ def page_results(run_id: str) -> None:
         if st.sidebar.button("Refresh"):
             st.rerun()
 
-    # Title
     st.title(f"Results: {state.concept}")
 
     tab1, tab2, tab3, tab4, tab5 = st.tabs([
@@ -213,41 +397,29 @@ def page_results(run_id: str) -> None:
         panel_feedback(state)
 
 
-# ---------------------------------------------------------------------------
-# Panels
-# ---------------------------------------------------------------------------
-
-
 def panel_leaderboard(state: RunState) -> None:
-    """Leaderboard with images, win rates, and Likert scores."""
     entries = []
-    for vid, variant in state.variants.items():
-        likert = state.final_likert.get(vid)
+    creative_ids = list(state.creatives.keys() or state.variants.keys())
+    for creative_id in creative_ids:
+        likert = state.final_likert.get(creative_id)
         win_rate = None
-        for rnd in reversed(state.rounds):
-            if vid in rnd.win_rates:
-                win_rate = rnd.win_rates[vid]
+        for round_state in reversed(state.rounds):
+            if creative_id in round_state.win_rates:
+                win_rate = round_state.win_rates[creative_id]
                 break
 
-        participated = any(vid in r.variant_ids for r in state.rounds)
+        participated = any(creative_id in round_state.variant_ids for round_state in state.rounds) or not state.rounds
         if not participated:
             continue
 
-        image_path = None
-        if vid in state.images:
-            p = state.images[vid].local_path
-            if os.path.isabs(p):
-                image_path = p
-            else:
-                image_path = os.path.join(PROJECT_ROOT, p)
-
         entries.append({
-            "id": vid,
-            "prompt": variant.text,
-            "generation": variant.generation,
+            "id": creative_id,
+            "label": _creative_label(state, creative_id),
+            "generation": _creative_generation(state, creative_id),
+            "source": _creative_source(state, creative_id),
             "win_rate": win_rate,
             "likert": likert.weighted_score if likert else None,
-            "image_path": image_path,
+            "image_path": _creative_image_path(state, creative_id),
         })
 
     if not entries:
@@ -264,39 +436,35 @@ def panel_leaderboard(state: RunState) -> None:
             else:
                 st.markdown("*No image*")
         with col_info:
-            wr = f"{entry['win_rate']:.1%}" if entry['win_rate'] is not None else "—"
-            lk = f"{entry['likert']:.2f}/5" if entry['likert'] is not None else "—"
-
+            wr = f"{entry['win_rate']:.1%}" if entry["win_rate"] is not None else "—"
+            lk = f"{entry['likert']:.2f}/5" if entry["likert"] is not None else "—"
             medal = {1: "1st", 2: "2nd", 3: "3rd"}.get(rank, f"#{rank}")
-            st.markdown(f"### {medal}")
 
+            st.markdown(f"### {medal}")
             mc1, mc2, mc3 = st.columns(3)
             mc1.metric("Win Rate", wr)
             mc2.metric("Likert", lk)
-            mc3.metric("Generation", entry["generation"])
-
-            st.markdown(f"*{entry['prompt']}*")
+            mc3.metric("Type", entry["source"])
+            st.caption(f"Generation: {entry['generation']}")
+            st.markdown(f"*{entry['label']}*")
         st.divider()
 
 
 def panel_evolution_chart(state: RunState) -> None:
-    """Win rate trends across rounds, colored by generation."""
     if not state.rounds:
         st.info("No rounds completed yet.")
         return
 
     data = []
-    for rnd in state.rounds:
-        for vid, wr in rnd.win_rates.items():
-            variant = state.variants.get(vid)
-            if variant:
-                data.append({
-                    "Round": rnd.round_num + 1,
-                    "Win Rate": wr,
-                    "Generation": f"Gen {variant.generation}",
-                    "Variant": vid,
-                    "Prompt": variant.text[:50],
-                })
+    for round_state in state.rounds:
+        for creative_id, win_rate in round_state.win_rates.items():
+            data.append({
+                "Round": round_state.round_num + 1,
+                "Win Rate": win_rate,
+                "Generation": f"Gen {_creative_generation(state, creative_id)}",
+                "Creative": creative_id,
+                "Label": _creative_label(state, creative_id)[:60],
+            })
 
     if not data:
         st.info("No win rate data available.")
@@ -307,7 +475,7 @@ def panel_evolution_chart(state: RunState) -> None:
         x="Round",
         y="Win Rate",
         color="Generation",
-        hover_data=["Variant", "Prompt"],
+        hover_data=["Creative", "Label"],
         markers=True,
     )
     fig.update_layout(
@@ -319,9 +487,8 @@ def panel_evolution_chart(state: RunState) -> None:
 
 
 def panel_lineage_tree(state: RunState) -> None:
-    """Treemap showing prompt parent-child relationships."""
-    if len(state.variants) < 2:
-        st.info("Not enough variants to show lineage.")
+    if len(state.creatives) < 2:
+        st.info("Not enough creatives to show lineage.")
         return
 
     ids = ["root"]
@@ -329,17 +496,20 @@ def panel_lineage_tree(state: RunState) -> None:
     labels = [state.concept]
     values = [0]
 
-    for vid, variant in state.variants.items():
-        ids.append(vid)
-        parent = variant.parent_id if variant.parent_id and variant.parent_id in state.variants else "root"
+    for creative_id, creative in state.creatives.items():
+        ids.append(creative_id)
+        parent = creative.parent_id if creative.parent_id and creative.parent_id in state.creatives else "root"
         parents.append(parent)
-        labels.append(f"G{variant.generation}: {variant.text[:40]}...")
+        labels.append(f"G{creative.generation}: {_creative_label(state, creative_id)[:40]}...")
 
-        likert = state.final_likert.get(vid)
+        likert = state.final_likert.get(creative_id)
         values.append(max(likert.weighted_score, 0.1) if likert else 1)
 
     fig = go.Figure(go.Treemap(
-        ids=ids, labels=labels, parents=parents, values=values,
+        ids=ids,
+        labels=labels,
+        parents=parents,
+        values=values,
         textinfo="label",
         hovertemplate="<b>%{label}</b><br>Score: %{value:.2f}<extra></extra>",
     ))
@@ -348,43 +518,38 @@ def panel_lineage_tree(state: RunState) -> None:
 
 
 def panel_match_explorer(state: RunState) -> None:
-    """Side-by-side matchup explorer."""
     if not state.rounds:
         st.info("No rounds completed yet.")
         return
 
-    round_options = [f"Round {r.round_num + 1}" for r in state.rounds]
+    round_options = [f"Round {round_state.round_num + 1}" for round_state in state.rounds]
     selected_round = st.selectbox("Select round", round_options)
     round_idx = round_options.index(selected_round)
-    rnd = state.rounds[round_idx]
+    round_state = state.rounds[round_idx]
 
-    if not rnd.match_results:
+    if not round_state.match_results:
         st.info("No match results for this round.")
         return
 
     match_labels = [
-        f"{m.winner_id} vs {m.loser_id} ({m.win_margin:.0%})"
-        for m in rnd.match_results
+        f"{match.winner_id} vs {match.loser_id} ({match.win_margin:.0%})"
+        for match in round_state.match_results
     ]
     selected_match = st.selectbox("Select matchup", match_labels)
-    match_idx = match_labels.index(selected_match)
-    match = rnd.match_results[match_idx]
+    match = round_state.match_results[match_labels.index(selected_match)]
 
     col_a, col_b = st.columns(2)
 
-    def _show_side(col, vid: str, label: str, color: str):
+    def _show_side(col, creative_id: str, label: str):
         with col:
             st.markdown(f"**{label}**")
-            if vid in state.images:
-                p = state.images[vid].local_path
-                img_path = p if os.path.isabs(p) else os.path.join(PROJECT_ROOT, p)
-                if os.path.exists(img_path):
-                    st.image(img_path)
-            if vid in state.variants:
-                st.caption(state.variants[vid].text)
+            image_path = _creative_image_path(state, creative_id)
+            if image_path and os.path.exists(image_path):
+                st.image(image_path)
+            st.caption(_creative_label(state, creative_id))
 
-    _show_side(col_a, match.winner_id, "Winner", "#2ecc71")
-    _show_side(col_b, match.loser_id, "Loser", "#e74c3c")
+    _show_side(col_a, match.winner_id, "Winner")
+    _show_side(col_b, match.loser_id, "Loser")
 
     fig = go.Figure(go.Bar(
         x=["Winner", "Loser"],
@@ -394,14 +559,14 @@ def panel_match_explorer(state: RunState) -> None:
         marker_color=["#2ecc71", "#e74c3c"],
     ))
     fig.update_layout(
-        yaxis_title="Vote Share", height=300,
+        yaxis_title="Vote Share",
+        height=300,
         margin=dict(t=20, b=20),
     )
     st.plotly_chart(fig, use_container_width=True)
 
 
 def panel_feedback(state: RunState) -> None:
-    """Free-text feedback with word clouds."""
     if not state.free_text:
         st.info("No feedback collected yet.")
         return
@@ -409,25 +574,22 @@ def panel_feedback(state: RunState) -> None:
     try:
         from wordcloud import WordCloud
         import matplotlib.pyplot as plt
+
         has_wordcloud = True
     except ImportError:
         has_wordcloud = False
 
-    for vid, responses in state.free_text.items():
-        variant = state.variants.get(vid)
-        likert = state.final_likert.get(vid)
+    for creative_id, responses in state.free_text.items():
+        likert = state.final_likert.get(creative_id)
 
-        st.subheader(f"Variant {vid}")
-        if variant:
-            st.caption(variant.text)
+        st.subheader(f"Creative {creative_id}")
+        st.caption(_creative_label(state, creative_id))
 
         col_img, col_wc = st.columns(2)
         with col_img:
-            if vid in state.images:
-                p = state.images[vid].local_path
-                img_path = p if os.path.isabs(p) else os.path.join(PROJECT_ROOT, p)
-                if os.path.exists(img_path):
-                    st.image(img_path)
+            image_path = _creative_image_path(state, creative_id)
+            if image_path and os.path.exists(image_path):
+                st.image(image_path)
             if likert:
                 st.metric("Likert Score", f"{likert.weighted_score:.2f}/5")
 
@@ -442,15 +604,10 @@ def panel_feedback(state: RunState) -> None:
                 plt.close(fig)
 
         with st.expander(f"All responses ({len(responses)})"):
-            for i, resp in enumerate(responses, 1):
-                st.markdown(f"**{i}.** {resp}")
+            for idx, response in enumerate(responses, 1):
+                st.markdown(f"**{idx}.** {response}")
 
         st.divider()
-
-
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
 
 
 def main() -> None:

@@ -1,36 +1,37 @@
 # PromptELO
 
-**Evolve the perfect image prompt through human feedback.**
+**Generate, upload, and review TikTok-style creatives with human feedback.**
 
-PromptELO is a showcase application for the [Rapidata](https://rapidata.ai) Python SDK. It runs an evolutionary loop that generates image prompts, renders them with [Grok Imagine](https://x.ai), has real humans judge the results on Rapidata, selects winners, mutates prompts, and repeats — producing increasingly appealing images over multiple rounds.
+PromptELO is a showcase application for the [Rapidata](https://rapidata.ai) Python SDK. It now supports three workflows:
+
+- `generate`: create prompts with Grok, render images, and evolve them with human feedback
+- `upload`: review your own static creatives with Rapidata
+- `hybrid`: mix uploaded creatives with generated ones in the same tournament
+
+The default evaluation goal is `scroll_stop`, so the crowd focuses on which creative is most likely to make someone pause while scrolling TikTok.
 
 ## How It Works
 
 ```
-Seed concept ("a cozy coffee shop in winter")
-    │
-    ▼
-┌─────────────────────────────────────────────┐
-│  1. Grok generates N diverse prompt variants │
-│  2. Grok Imagine renders each prompt         │
-│  3. Humans compare all pairs on Rapidata     │
-│  4. Top-K survivors selected by win rate     │
-│  5. Grok mutates winners into new variants   │
-│  6. Repeat from step 2                       │
-└─────────────────────────────────────────────┘
-    │
-    ▼
-Finals: Likert rating (1-5 stars) → Free-text feedback
+Generated path: concept -> prompts -> images
+Uploaded path:  image files -> creative records
+Hybrid path:    generated + uploaded creatives
+                      │
+                      ▼
+       Rapidata compare -> survivors -> optional mutation
+                      │
+                      ▼
+       Final rating (1-5) -> free-text feedback
 ```
 
-**Default config:** 6 initial variants, 3 rounds, top-3 survivors, 1 mutation per survivor. Each round generates 15 round-robin pairs. A full run uses ~1,400 Rapidata responses out of a 25,000 budget.
+**Default config:** 6 generated variants, 3 rounds, top-3 survivors, 1 mutation per generated survivor. Each round uses a round-robin compare order plus a final rating and feedback pass.
 
 ## Quick Start
 
 ### Prerequisites
 
 - Python 3.10+
-- An [xAI API key](https://console.x.ai) (for Grok text + image generation)
+- An [xAI API key](https://console.x.ai) for generated or hybrid runs, and for validation image creation
 - A [Rapidata](https://rapidata.ai) account (authenticates via browser on first use)
 
 ### Installation
@@ -58,20 +59,17 @@ No Rapidata API key needed — the SDK authenticates via browser login on first 
 ### Run
 
 ```bash
-# Full 3-round evolutionary run (~1,400 Rapidata responses)
+# Full 3-round generated run
 python -m src.main
 
-# Single round end-to-end test (~470 responses)
+# Single round test
 python -m src.main --rounds 1
 
-# Dry run — generates prompts and images, skips Rapidata (no cost)
+# Dry run: skip Rapidata orders
 python -m src.main --dry-run
 
-# Resume a crashed or stopped run
+# Resume a crashed or stopped run with saved Rapidata order IDs
 python -m src.main --resume <run_id>
-
-# Override number of rounds
-python -m src.main --rounds 5
 ```
 
 ### Dashboard
@@ -82,7 +80,7 @@ streamlit run dashboard/app.py
 
 The dashboard has two views:
 
-1. **Start page** — Enter an image concept, configure rounds/variants/survivors, and launch a run directly from the browser
+1. **Start page** — Choose `generate`, `upload`, or `hybrid`, set the evaluation goal, configure the audience, optionally upload creatives, and launch a run
 2. **Results page** — Explore completed or in-progress runs with 5 interactive panels
 
 ## Architecture
@@ -90,6 +88,7 @@ The dashboard has two views:
 ```
 src/
   main.py          CLI entrypoint + evolution loop orchestration
+  rapidata_ops.py  Shared Rapidata filters, selections, preview, and resume logic
   state.py         Dataclasses + JSON state persistence
   scoring.py       Win rate computation + survivor selection
   promptgen.py     Prompt generation + mutation via Grok reasoning
@@ -101,24 +100,25 @@ src/
   utils.py         Config loading, logging, image download
 
 dashboard/
-  app.py           Streamlit dashboard (start page + results explorer)
+  app.py           Streamlit dashboard for launch + results exploration
 
-tests/             119 tests across 10 test files
+tests/             131 tests across 10 test files
 config.yaml        Default configuration
 ```
 
-### Evolution Loop (per round)
+### Hybrid Review Loop (per round)
 
 | Step | What happens | API used |
 |------|-------------|----------|
-| Generate prompts | Grok creates diverse image prompts from concept | xAI Chat API |
-| Render images | Grok Imagine generates an image per prompt | xAI Images API |
+| Register inputs | Load uploaded creatives and/or generated prompts | Local |
+| Generate prompts | Grok creates prompt variants when generation is enabled | xAI Chat API |
+| Render images | Grok Imagine renders generated prompts | xAI Images API |
 | Create validation | Good/bad image pairs for quality control | Rapidata Validation |
 | Tournament | Round-robin compare order (all pairs) | Rapidata Compare |
 | Score & select | Compute win rates, pick top-K survivors | Local |
-| Mutate | Grok evolves winners into new variants | xAI Chat API |
+| Mutate | Grok evolves surviving generated prompts | xAI Chat API |
 
-After all rounds: **Likert rating** (1-5 star classification) and **free-text feedback** on finalists.
+After all rounds: **final rating** (1-5 classification) and **free-text feedback** on finalists.
 
 ### State & Crash Recovery
 
@@ -128,15 +128,15 @@ All state is persisted to `runs/{run_id}/state.json` after every step. If the pr
 python -m src.main --resume <run_id>
 ```
 
-It will skip completed steps (generated images, finished orders) and continue from where it left off.
+It will skip completed steps, reuse saved Rapidata order IDs when possible, and continue from where it left off.
 
 ### Dashboard Panels
 
 | Panel | Description |
 |-------|-------------|
-| **Leaderboard** | Ranked images with win rates, Likert scores, and generation info |
+| **Leaderboard** | Ranked creatives with win rates, final scores, and source info |
 | **Evolution** | Line chart showing win rate trends across rounds by generation |
-| **Lineage** | Treemap visualizing prompt parent-child mutation relationships |
+| **Lineage** | Treemap visualizing parent-child mutation relationships |
 | **Matches** | Side-by-side matchup explorer with vote distribution bars |
 | **Feedback** | Word clouds and individual free-text responses per finalist |
 
@@ -145,6 +145,19 @@ It will skip completed steps (generated images, finished orders) and continue fr
 All parameters are in `config.yaml`:
 
 ```yaml
+project:
+  review_mode: "generate"
+  creative_type: "image"
+  evaluation_goal: "scroll_stop"
+  audience:
+    language_filter: ["en"]
+    country_filter: []
+    user_score_min: null
+    user_score_max: null
+
+inputs:
+  uploaded_creatives: []
+
 seed:
   concept: "a cozy coffee shop in winter"
   num_initial_variants: 6
@@ -157,23 +170,25 @@ evolution:
 
 tournament:
   responses_per_matchup: 25
-  instruction: "Which image is more visually appealing and better captures the mood?"
+  instruction: "Which creative is more likely to make someone stop scrolling on TikTok?"
 
 final_rating:
   responses_per_image: 25
+  instruction: "How strong is this creative at making someone stop scrolling?"
   scale: ["1: Poor", "2: Below average", "3: Average", "4: Good", "5: Excellent"]
   language_filter: ["en"]
 
 feedback:
   top_n: 3
   responses_per_image: 15
+  instruction: "What makes this creative likely or unlikely to stop someone while scrolling TikTok?"
   min_characters: 20
   language_filter: ["en"]
 ```
 
 ## Rapidata SDK Features Exercised
 
-This project demonstrates 14 features of the Rapidata SDK:
+This project now demonstrates a wider hybrid-review setup on top of the Rapidata SDK:
 
 | Feature | Where |
 |---------|-------|
@@ -182,14 +197,18 @@ This project demonstrates 14 features of the Rapidata SDK:
 | `create_free_text_order` | `feedback.py` |
 | `create_compare_set` (validation) | `validation.py` |
 | `create_classification_set` (validation) | `validation.py` |
-| `LanguageFilter` | `rating.py`, `feedback.py` |
+| `LanguageFilter` | `tournament.py`, `rating.py`, `feedback.py` |
+| `CountryFilter` | `tournament.py`, `rating.py`, `feedback.py` |
+| `UserScoreFilter` | `tournament.py`, `rating.py`, `feedback.py` |
+| `ValidationSelection` + `LabelingSelection` | `tournament.py`, `rating.py` |
 | `NoShuffle` | `rating.py` |
 | `FreeTextMinimumCharacters` | `feedback.py` |
 | `responses_per_datapoint` | All orders |
-| `validation_set_id` | `tournament.py`, `rating.py` |
+| `private_metadata` | `tournament.py`, `rating.py`, `feedback.py` |
+| `preview()` | `rapidata_ops.py` |
+| `get_order_by_id()` | `rapidata_ops.py` |
 | `display_progress_bar()` | All orders |
 | `get_results()` | All orders |
-| `order.view()` | All orders |
 | Result parsing (`summedUserScoresRatios`, `detailedResults`) | `tournament.py`, `rating.py`, `feedback.py` |
 
 ## Response Budget
@@ -207,7 +226,7 @@ This project demonstrates 14 features of the Rapidata SDK:
 ## Testing
 
 ```bash
-# Run all 119 tests
+# Run all tests
 pytest tests/ -v
 
 # Run specific module tests
@@ -218,8 +237,8 @@ pytest tests/test_smoke.py -v
 
 Test coverage includes:
 - **Unit tests** — Scoring math, state serialization, JSON parsing, result parsing for all order types
-- **Integration tests** — Image generation with mocked API, partial failure recovery
-- **Smoke tests** — All imports, config validation, CLI help, end-to-end simulation
+- **Integration tests** — Image generation with mocked API, partial failure recovery, metadata mapping
+- **Smoke tests** — Imports, config validation, CLI help, end-to-end simulation, hybrid state recovery
 
 ## License
 
