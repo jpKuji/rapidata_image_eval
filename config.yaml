@@ -16,7 +16,7 @@ project:
 
 inputs:
   uploaded_creatives: []                    # Populated by the dashboard for upload / hybrid runs
-  source_urls: []                           # Public TikTok / Instagram / video links to import into a run
+  source_urls: []                           # Public TikTok / Instagram / YouTube links to import into a run
 
 seed:
   concept: "a cozy coffee shop in winter"   # Base concept for generated creatives

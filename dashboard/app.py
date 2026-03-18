@@ -253,9 +253,9 @@ def page_start() -> None:
             help="Upload static creatives or videos. Public TikTok and Instagram links can be pasted below.",
         ) or []
         source_url_text = st.text_area(
-            "Public TikTok / Instagram / video URLs",
+            "Public TikTok / Instagram / YouTube URLs",
             placeholder="One URL per line",
-            help="Best for public post or reel URLs. Private, expired, or platform-blocked links can fail.",
+            help="Best for public posts, reels, or Shorts. Private, expired, or platform-blocked links can fail.",
         )
     else:
         source_url_text = ""

@@ -10,7 +10,7 @@ PromptELO is a showcase application for the [Rapidata](https://rapidata.ai) Pyth
 
 The default evaluation goal is `scroll_stop`, so the crowd focuses on which creative is most likely to make someone pause while scrolling TikTok.
 
-For video review runs, you can upload local video files or paste public TikTok / Instagram post URLs and PromptELO will import them into the run. Video generation is not implemented yet; video support is for review workflows.
+For video review runs, you can upload local video files or paste public TikTok / Instagram / YouTube URLs and PromptELO will import them into the run. Video generation is not implemented yet; video support is for review workflows.
 
 ## How It Works
 

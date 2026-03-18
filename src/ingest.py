@@ -74,7 +74,7 @@ def resolve_source_url(source: dict, run_dir: str) -> dict:
             )
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError(
-                f"Could not import source URL {url}. Public TikTok/Instagram post URLs usually work, "
+                f"Could not import source URL {url}. Public TikTok/Instagram/YouTube video URLs usually work, "
                 f"but private, expired, region-blocked, or platform-blocked links can fail."
             ) from exc
 
