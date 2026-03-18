@@ -7,6 +7,7 @@ import logging
 from rapidata import RapidataClient, FreeTextMinimumCharacters
 
 from src.rapidata_ops import build_project_filters, ensure_order_results
+from src.rapidata_ops import build_video_settings
 from src.state import ImageResult
 from src.state import OrderRecord
 
@@ -38,7 +39,10 @@ def run_free_text(
             datapoints=[img.local_path for img in top_images],
             contexts=[concept] * len(top_images),
             responses_per_datapoint=config["feedback"]["responses_per_image"],
-            settings=[FreeTextMinimumCharacters(config["feedback"]["min_characters"])],
+            settings=[
+                FreeTextMinimumCharacters(config["feedback"]["min_characters"]),
+                *build_video_settings([img.local_path for img in top_images]),
+            ],
             filters=combined_filters or None,
             private_metadata=[{"creative_id": img.variant_id} for img in top_images],
         ),

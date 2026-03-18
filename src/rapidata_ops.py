@@ -10,12 +10,14 @@ from rapidata import (
     CountryFilter,
     LabelingSelection,
     LanguageFilter,
+    PlayVideoUntilTheEndSetting,
     RapidataClient,
     UserScoreFilter,
     ValidationSelection,
 )
 
 from src.state import OrderRecord
+from src.ingest import is_video_reference
 
 logger = logging.getLogger("promptelo")
 
@@ -64,6 +66,13 @@ def build_validation_selections(
         ValidationSelection(validation_set_id=validation_set_id, amount=1),
         LabelingSelection(amount=responses_per_datapoint),
     ]
+
+
+def build_video_settings(asset_refs: list[str]) -> list:
+    """Force labelers to watch the clip when any asset is a video."""
+    if any(is_video_reference(asset_ref) for asset_ref in asset_refs):
+        return [PlayVideoUntilTheEndSetting()]
+    return []
 
 
 def ensure_order_results(

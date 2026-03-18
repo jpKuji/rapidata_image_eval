@@ -11,6 +11,7 @@ from rapidata import RapidataClient
 from src.rapidata_ops import (
     build_project_filters,
     build_validation_selections,
+    build_video_settings,
     ensure_order_results,
 )
 from src.state import ImageResult, MatchResult
@@ -22,7 +23,7 @@ logger = logging.getLogger("promptelo")
 def run_matchups(
     image_results: list[ImageResult],
     concept: str,
-    validation_set_id: str,
+    validation_set_id: str | None,
     round_num: int,
     config: dict,
     rapi: RapidataClient,
@@ -58,6 +59,7 @@ def run_matchups(
         )
 
     filters = build_project_filters(config)
+    settings = build_video_settings([image.local_path for image in image_results])
     selections = build_validation_selections(
         validation_set_id=validation_set_id,
         responses_per_datapoint=config["tournament"]["responses_per_matchup"],
@@ -74,6 +76,7 @@ def run_matchups(
             responses_per_datapoint=config["tournament"]["responses_per_matchup"],
             validation_set_id=None if selections else validation_set_id,
             filters=filters or None,
+            settings=settings or None,
             selections=selections,
             private_metadata=private_metadata,
         ),

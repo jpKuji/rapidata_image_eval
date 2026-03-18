@@ -54,14 +54,23 @@ class TestLoadConfig:
         config = normalize_config({"seed": {"concept": "test"}})
         assert config["project"]["review_mode"] == "generate"
         assert config["inputs"]["uploaded_creatives"] == []
+        assert config["inputs"]["source_urls"] == []
 
     def test_invalid_review_mode_raises(self):
         with pytest.raises(ValueError, match="project.review_mode"):
             normalize_config({"project": {"review_mode": "bad-mode"}})
 
+    def test_video_creative_type_is_allowed(self):
+        config = normalize_config({"project": {"creative_type": "video"}})
+        assert config["project"]["creative_type"] == "video"
+
     def test_uploaded_creatives_require_asset_path(self):
         with pytest.raises(ValueError, match="asset_path"):
             normalize_config({"inputs": {"uploaded_creatives": [{"title": "missing path"}]}})
+
+    def test_source_urls_require_url(self):
+        with pytest.raises(ValueError, match="include url"):
+            normalize_config({"inputs": {"source_urls": [{"title": "missing url"}]}})
 
 
 class TestEnsureEnvVars:

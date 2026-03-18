@@ -1,8 +1,8 @@
 """Tests for shared Rapidata helper functions."""
 
-from rapidata import CountryFilter, LanguageFilter, UserScoreFilter
+from rapidata import CountryFilter, LanguageFilter, PlayVideoUntilTheEndSetting, UserScoreFilter
 
-from src.rapidata_ops import build_project_filters
+from src.rapidata_ops import build_project_filters, build_video_settings
 
 
 def test_build_project_filters_dedupes_languages_and_includes_quality_filters():
@@ -27,3 +27,9 @@ def test_build_project_filters_dedupes_languages_and_includes_quality_filters():
     assert country_filter.country_codes == ["US"]
     assert user_score_filter.lower_bound == 0.7
     assert user_score_filter.upper_bound == 1.0
+
+
+def test_build_video_settings_enables_video_playback_guard():
+    settings = build_video_settings(["/tmp/clip.mp4", "/tmp/frame.jpg"])
+    assert len(settings) == 1
+    assert isinstance(settings[0], PlayVideoUntilTheEndSetting)

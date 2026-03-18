@@ -61,6 +61,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "inputs": {
         "uploaded_creatives": [],
+        "source_urls": [],
     },
     "seed": {
         "concept": "a cozy coffee shop in winter",
@@ -216,8 +217,8 @@ def validate_config(config: dict[str, Any]) -> None:
     project = config["project"]
     if project["review_mode"] not in {"generate", "upload", "hybrid"}:
         raise ValueError("project.review_mode must be one of: generate, upload, hybrid")
-    if project["creative_type"] not in {"image", "image_with_text"}:
-        raise ValueError("project.creative_type must be one of: image, image_with_text")
+    if project["creative_type"] not in {"image", "image_with_text", "video", "video_with_text"}:
+        raise ValueError("project.creative_type must be one of: image, image_with_text, video, video_with_text")
     if project["evaluation_goal"] not in _GOAL_TEMPLATES:
         raise ValueError("project.evaluation_goal must be one of: scroll_stop, clarity, install_intent")
 
@@ -229,6 +230,19 @@ def validate_config(config: dict[str, Any]) -> None:
             raise ValueError("Each uploaded creative must be a mapping")
         if "asset_path" not in creative or not creative["asset_path"]:
             raise ValueError("Each uploaded creative must include asset_path")
+
+    source_urls = config["inputs"].get("source_urls", [])
+    if not isinstance(source_urls, list):
+        raise ValueError("inputs.source_urls must be a list")
+    for source in source_urls:
+        if isinstance(source, str):
+            if not source.strip():
+                raise ValueError("inputs.source_urls cannot contain empty strings")
+            continue
+        if not isinstance(source, dict):
+            raise ValueError("Each source URL must be a string or mapping")
+        if not source.get("url"):
+            raise ValueError("Each source URL mapping must include url")
 
     if config["evolution"]["top_k"] < 1:
         raise ValueError("evolution.top_k must be at least 1")

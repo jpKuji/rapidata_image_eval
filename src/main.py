@@ -10,6 +10,7 @@ import uuid
 from rapidata import RapidataClient
 
 from src.feedback import run_free_text
+from src.ingest import is_video_creative_type, resolve_source_url
 from src.imagegen import generate_batch, _PartialBatchError
 from src.promptgen import expand_seed, mutate
 from src.rating import run_likert
@@ -200,6 +201,46 @@ def _register_uploaded_creatives(state: RunState, config: dict) -> bool:
     return changed
 
 
+def _register_source_url_creatives(state: RunState, run_dir: str, config: dict) -> bool:
+    changed = False
+    default_type = config["project"]["creative_type"]
+    for source in config["inputs"].get("source_urls", []):
+        if isinstance(source, str):
+            source = {
+                "creative_id": uuid.uuid4().hex[:8],
+                "url": source,
+                "creative_type": default_type,
+            }
+
+        creative_id = source.get("creative_id") or uuid.uuid4().hex[:8]
+        if creative_id in state.creatives:
+            continue
+
+        resolved = resolve_source_url(
+            {
+                "creative_id": creative_id,
+                "url": source["url"],
+                "creative_type": source.get("creative_type", default_type),
+                "title": source.get("title", ""),
+            },
+            run_dir=run_dir,
+        )
+        state.creatives[creative_id] = CreativeRecord(
+            id=creative_id,
+            source="linked",
+            creative_type=resolved["creative_type"],
+            title=resolved["title"],
+            asset_path=resolved["asset_path"],
+            metadata=resolved["metadata"],
+        )
+        state.images[creative_id] = state.images.get(creative_id) or _image_result_for(
+            creative_id,
+            resolved["asset_path"],
+        )
+        changed = True
+    return changed
+
+
 def _image_result_for(creative_id: str, asset_path: str):
     from src.state import ImageResult
 
@@ -228,6 +269,29 @@ def _default_concept(config: dict) -> str:
     return f"{goal} creative review"
 
 
+def _has_seed_concept(config: dict) -> bool:
+    return bool((config.get("seed", {}).get("concept") or "").strip())
+
+
+def _uses_video_assets(state: RunState, creative_ids: list[str]) -> bool:
+    return any(
+        is_video_creative_type(state.creatives.get(creative_id, CreativeRecord(id=creative_id)).creative_type)
+        for creative_id in creative_ids
+    )
+
+
+def _needs_xai(config: dict) -> bool:
+    review_mode = config["project"]["review_mode"]
+    creative_type = config["project"]["creative_type"]
+    if review_mode == "upload":
+        return False
+    if is_video_creative_type(creative_type):
+        return False
+    if review_mode == "generate":
+        return True
+    return _has_seed_concept(config)
+
+
 def main() -> None:
     args = parse_args()
     config = load_config(args.config)
@@ -237,7 +301,12 @@ def main() -> None:
     if args.rounds is not None:
         config["evolution"]["num_rounds"] = args.rounds
 
-    if review_mode != "upload" or not args.dry_run:
+    if review_mode == "generate" and is_video_creative_type(creative_type):
+        raise ValueError("Video generation is not implemented yet. Use upload mode with video files or source URLs.")
+    if review_mode == "generate" and not _has_seed_concept(config):
+        raise ValueError("seed.concept is required for generate mode.")
+
+    if _needs_xai(config) and not args.dry_run:
         ensure_env_vars("XAI_API_KEY")
 
     if args.resume:
@@ -261,6 +330,8 @@ def main() -> None:
     _sync_creatives_with_images(state)
     if _register_uploaded_creatives(state, config):
         save_state(state, run_dir)
+    if _register_source_url_creatives(state, run_dir, config):
+        save_state(state, run_dir)
 
     log = setup_logging(state.run_id, run_dir)
     log.info("PromptELO run %s — concept: %s", state.run_id, state.concept)
@@ -274,9 +345,7 @@ def main() -> None:
 
     rapi = None if args.dry_run else RapidataClient()
 
-    if review_mode != "upload" and not state.variants:
-        if not state.concept.strip():
-            raise ValueError("seed.concept is required for generate and hybrid modes")
+    if review_mode != "upload" and not is_video_creative_type(creative_type) and not state.variants and _has_seed_concept(config):
         log.info("Generating seed prompts...")
         variants = expand_seed(state.concept, config)
         _register_generated_variants(state, variants, creative_type)
@@ -330,7 +399,8 @@ def main() -> None:
             save_state(state, run_dir)
             log.info("All assets already available")
 
-        if state.compare_validation_id is None and not args.dry_run:
+        use_compare_validation = not _uses_video_assets(state, active_ids)
+        if state.compare_validation_id is None and not args.dry_run and use_compare_validation:
             log.info("Creating compare validation set...")
             state.compare_validation_id = create_compare_validation(
                 rapi, state.concept, run_dir, config
@@ -346,7 +416,7 @@ def main() -> None:
             match_results = run_matchups(
                 active_images,
                 state.concept,
-                state.compare_validation_id,
+                state.compare_validation_id if use_compare_validation else None,
                 round_num,
                 config,
                 rapi,
@@ -380,7 +450,7 @@ def main() -> None:
 
         if round_num < num_rounds - 1:
             generated_survivors = [state.variants[sid] for sid in survivor_ids if sid in state.variants]
-            if generated_survivors and review_mode != "upload":
+            if generated_survivors and review_mode != "upload" and not is_video_creative_type(creative_type):
                 log.info("Mutating generated survivors...")
                 mutations = mutate(
                     generated_survivors,
@@ -405,7 +475,8 @@ def main() -> None:
 
     if not state.final_likert and not args.dry_run:
         log.info("\nRunning final rating...")
-        if state.classify_validation_id is None:
+        use_classification_validation = not _uses_video_assets(state, final_survivor_ids)
+        if state.classify_validation_id is None and use_classification_validation:
             log.info("Creating classification validation set...")
             state.classify_validation_id = create_classification_validation(
                 rapi, state.concept, run_dir, config
@@ -426,7 +497,7 @@ def main() -> None:
         state.final_likert = run_likert(
             finalist_images,
             state.concept,
-            state.classify_validation_id,
+            state.classify_validation_id if use_classification_validation else None,
             config,
             rapi,
             state.likert_order,

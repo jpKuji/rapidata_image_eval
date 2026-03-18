@@ -9,6 +9,7 @@ from rapidata import RapidataClient, NoShuffle
 from src.rapidata_ops import (
     build_project_filters,
     build_validation_selections,
+    build_video_settings,
     ensure_order_results,
 )
 from src.state import ImageResult, LikertResult
@@ -20,7 +21,7 @@ logger = logging.getLogger("promptelo")
 def run_likert(
     finalists: list[ImageResult],
     concept: str,
-    validation_set_id: str,
+    validation_set_id: str | None,
     config: dict,
     rapi: RapidataClient,
     order_record: OrderRecord,
@@ -42,6 +43,7 @@ def run_likert(
         responses_per_datapoint=config["final_rating"]["responses_per_image"],
         config=config,
     )
+    settings = [NoShuffle(), *build_video_settings([finalist.local_path for finalist in finalists])]
     private_metadata = [{"creative_id": finalist.variant_id} for finalist in finalists]
 
     results = ensure_order_results(
@@ -54,7 +56,7 @@ def run_likert(
             contexts=[concept] * len(finalists),
             responses_per_datapoint=config["final_rating"]["responses_per_image"],
             validation_set_id=None if selections else validation_set_id,
-            settings=[NoShuffle()],
+            settings=settings,
             filters=combined_filters or None,
             selections=selections,
             private_metadata=private_metadata,
