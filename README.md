@@ -5,16 +5,18 @@
 PromptELO is a showcase application for the [Rapidata](https://rapidata.ai) Python SDK. It now supports three workflows:
 
 - `generate`: create prompts with Grok, render images, and evolve them with human feedback
-- `upload`: review your own static creatives with Rapidata
+- `upload`: review your own image or video creatives with Rapidata
 - `hybrid`: mix uploaded creatives with generated ones in the same tournament
 
 The default evaluation goal is `scroll_stop`, so the crowd focuses on which creative is most likely to make someone pause while scrolling TikTok.
+
+For video review runs, you can upload local video files or paste public TikTok / Instagram post URLs and PromptELO will import them into the run. Video generation is not implemented yet; video support is for review workflows.
 
 ## How It Works
 
 ```
 Generated path: concept -> prompts -> images
-Uploaded path:  image files -> creative records
+Uploaded path:  image/video files or public video URLs -> creative records
 Hybrid path:    generated + uploaded creatives
                       │
                       ▼
@@ -31,7 +33,7 @@ Hybrid path:    generated + uploaded creatives
 ### Prerequisites
 
 - Python 3.10+
-- An [xAI API key](https://console.x.ai) for generated or hybrid runs, and for validation image creation
+- An [xAI API key](https://console.x.ai) for generated runs, and hybrid runs that actually generate new creatives
 - A [Rapidata](https://rapidata.ai) account (authenticates via browser on first use)
 
 ### Installation
@@ -80,7 +82,7 @@ streamlit run dashboard/app.py
 
 The dashboard has two views:
 
-1. **Start page** — Choose `generate`, `upload`, or `hybrid`, set the evaluation goal, configure the audience, optionally upload creatives, and launch a run
+1. **Start page** — Choose `generate`, `upload`, or `hybrid`, set the evaluation goal, configure the audience, optionally upload creatives, paste public social-video links, and launch a run
 2. **Results page** — Explore completed or in-progress runs with 5 interactive panels
 
 ## Architecture
@@ -90,6 +92,7 @@ src/
   main.py          CLI entrypoint + evolution loop orchestration
   rapidata_ops.py  Shared Rapidata filters, selections, preview, and resume logic
   state.py         Dataclasses + JSON state persistence
+  ingest.py        Uploaded-file and social-link ingestion helpers
   scoring.py       Win rate computation + survivor selection
   promptgen.py     Prompt generation + mutation via Grok reasoning
   imagegen.py      Image rendering via Grok Imagine
@@ -102,7 +105,7 @@ src/
 dashboard/
   app.py           Streamlit dashboard for launch + results exploration
 
-tests/             131 tests across 10 test files
+tests/             Automated test suite
 config.yaml        Default configuration
 ```
 
@@ -157,6 +160,7 @@ project:
 
 inputs:
   uploaded_creatives: []
+  source_urls: []
 
 seed:
   concept: "a cozy coffee shop in winter"
@@ -201,6 +205,7 @@ This project now demonstrates a wider hybrid-review setup on top of the Rapidata
 | `CountryFilter` | `tournament.py`, `rating.py`, `feedback.py` |
 | `UserScoreFilter` | `tournament.py`, `rating.py`, `feedback.py` |
 | `ValidationSelection` + `LabelingSelection` | `tournament.py`, `rating.py` |
+| `PlayVideoUntilTheEndSetting` | `tournament.py`, `rating.py`, `feedback.py` |
 | `NoShuffle` | `rating.py` |
 | `FreeTextMinimumCharacters` | `feedback.py` |
 | `responses_per_datapoint` | All orders |
@@ -238,6 +243,7 @@ pytest tests/test_smoke.py -v
 Test coverage includes:
 - **Unit tests** — Scoring math, state serialization, JSON parsing, result parsing for all order types
 - **Integration tests** — Image generation with mocked API, partial failure recovery, metadata mapping
+- **Ingestion tests** — Social-video import flow with mocked `yt-dlp`
 - **Smoke tests** — Imports, config validation, CLI help, end-to-end simulation, hybrid state recovery
 
 ## License

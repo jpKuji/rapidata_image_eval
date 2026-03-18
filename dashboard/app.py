@@ -19,6 +19,7 @@ RUNS_DIR = os.path.join(PROJECT_ROOT, "runs")
 
 from src.state import RunState, load_state
 from src.utils import load_config
+from src.ingest import infer_creative_type, is_video_creative_type
 
 
 def _list_runs() -> list[dict]:
@@ -72,7 +73,7 @@ def _creative_label(state: RunState, creative_id: str) -> str:
     return creative_id
 
 
-def _creative_image_path(state: RunState, creative_id: str) -> str | None:
+def _creative_asset_ref(state: RunState, creative_id: str) -> str | None:
     if creative_id in state.images:
         path = state.images[creative_id].local_path
     else:
@@ -119,21 +120,62 @@ def _save_uploaded_files(run_dir: str, uploaded_files, creative_type: str) -> li
             "asset_path": dest_path,
             "title": safe_name,
             "caption_text": "",
-            "creative_type": creative_type,
+            "creative_type": infer_creative_type(dest_path, fallback=creative_type),
         })
     return uploaded_creatives
 
 
-def _launch_disabled_reason(review_mode: str, concept: str, uploaded_files) -> str | None:
+def _parse_source_urls(text: str, creative_type: str) -> list[dict]:
+    entries = []
+    for raw_url in text.splitlines():
+        url = raw_url.strip()
+        if not url:
+            continue
+        entries.append({
+            "creative_id": uuid.uuid4().hex[:8],
+            "url": url,
+            "creative_type": creative_type,
+        })
+    return entries
+
+
+def _render_creative_preview(state: RunState, creative_id: str, width: int | None = None) -> None:
+    asset_ref = _creative_asset_ref(state, creative_id)
+    if not asset_ref:
+        st.markdown("*No asset*")
+        return
+
+    creative = state.creatives.get(creative_id)
+    creative_type = creative.creative_type if creative else infer_creative_type(asset_ref, fallback="image")
+    if is_video_creative_type(creative_type):
+        st.video(asset_ref)
+    else:
+        st.image(asset_ref, width=width)
+
+
+def _launch_disabled_reason(
+    review_mode: str,
+    creative_type: str,
+    concept: str,
+    uploaded_files,
+    source_urls: list[dict],
+) -> str | None:
     has_concept = bool(concept.strip())
     has_uploads = bool(uploaded_files)
+    has_source_urls = bool(source_urls)
+    has_external_inputs = has_uploads or has_source_urls
+
+    if is_video_creative_type(creative_type) and review_mode == "generate":
+        return "Video generation is not implemented yet. Use upload mode with video files or source URLs."
+    if is_video_creative_type(creative_type) and review_mode == "hybrid" and not has_external_inputs:
+        return "Hybrid video runs still need uploaded or linked videos. Concept-only video generation is not implemented."
 
     if review_mode == "generate" and not has_concept:
         return "Add a concept to generate creatives."
-    if review_mode == "upload" and not has_uploads:
-        return "Upload at least one creative to review."
-    if review_mode == "hybrid" and not (has_concept or has_uploads):
-        return "Add a concept, upload creatives, or do both."
+    if review_mode == "upload" and not has_external_inputs:
+        return "Upload at least one creative or paste at least one public video URL."
+    if review_mode == "hybrid" and not (has_concept or has_external_inputs):
+        return "Add a concept, upload creatives, paste public video URLs, or do both."
     return None
 
 
@@ -161,6 +203,8 @@ def page_start() -> None:
     creative_labels = {
         "image": "Image",
         "image_with_text": "Image with text overlay",
+        "video": "Video",
+        "video_with_text": "Video with text overlay",
     }
     goal_labels = {
         "scroll_stop": "Scroll-stop",
@@ -204,10 +248,19 @@ def page_start() -> None:
     if review_mode in {"upload", "hybrid"}:
         uploaded_files = st.file_uploader(
             "Upload creatives to review",
-            type=["png", "jpg", "jpeg", "webp"],
+            type=["png", "jpg", "jpeg", "webp", "mp4", "mov", "m4v", "webm"],
             accept_multiple_files=True,
-            help="First version is image-first. Upload static creatives or frames with text overlays.",
+            help="Upload static creatives or videos. Public TikTok and Instagram links can be pasted below.",
         ) or []
+        source_url_text = st.text_area(
+            "Public TikTok / Instagram / video URLs",
+            placeholder="One URL per line",
+            help="Best for public post or reel URLs. Private, expired, or platform-blocked links can fail.",
+        )
+    else:
+        source_url_text = ""
+
+    source_urls = _parse_source_urls(source_url_text, creative_type)
 
     col1, col2, col3 = st.columns(3)
     with col1:
@@ -267,7 +320,13 @@ def page_start() -> None:
     )
     dry_run = st.checkbox("Dry run (skip Rapidata spend)", value=False)
 
-    disabled_reason = _launch_disabled_reason(review_mode, concept, uploaded_files)
+    disabled_reason = _launch_disabled_reason(
+        review_mode,
+        creative_type,
+        concept,
+        uploaded_files,
+        source_urls,
+    )
     if disabled_reason:
         st.info(disabled_reason)
 
@@ -293,6 +352,7 @@ def page_start() -> None:
         config["evolution"]["num_rounds"] = int(num_rounds)
         config["evolution"]["top_k"] = int(top_k)
         config["inputs"]["uploaded_creatives"] = _save_uploaded_files(run_dir, uploaded_files, creative_type)
+        config["inputs"]["source_urls"] = source_urls
 
         run_config_path = os.path.join(run_dir, "run_config.yaml")
         with open(run_config_path, "w") as f:
@@ -419,7 +479,7 @@ def panel_leaderboard(state: RunState) -> None:
             "source": _creative_source(state, creative_id),
             "win_rate": win_rate,
             "likert": likert.weighted_score if likert else None,
-            "image_path": _creative_image_path(state, creative_id),
+            "asset_ref": _creative_asset_ref(state, creative_id),
         })
 
     if not entries:
@@ -431,10 +491,10 @@ def panel_leaderboard(state: RunState) -> None:
     for rank, entry in enumerate(entries, 1):
         col_img, col_info = st.columns([1, 3])
         with col_img:
-            if entry["image_path"] and os.path.exists(entry["image_path"]):
-                st.image(entry["image_path"], width=200)
+            if entry["asset_ref"]:
+                _render_creative_preview(state, entry["id"], width=200)
             else:
-                st.markdown("*No image*")
+                st.markdown("*No asset*")
         with col_info:
             wr = f"{entry['win_rate']:.1%}" if entry["win_rate"] is not None else "—"
             lk = f"{entry['likert']:.2f}/5" if entry["likert"] is not None else "—"
@@ -543,9 +603,9 @@ def panel_match_explorer(state: RunState) -> None:
     def _show_side(col, creative_id: str, label: str):
         with col:
             st.markdown(f"**{label}**")
-            image_path = _creative_image_path(state, creative_id)
-            if image_path and os.path.exists(image_path):
-                st.image(image_path)
+            asset_ref = _creative_asset_ref(state, creative_id)
+            if asset_ref:
+                _render_creative_preview(state, creative_id)
             st.caption(_creative_label(state, creative_id))
 
     _show_side(col_a, match.winner_id, "Winner")
@@ -587,9 +647,9 @@ def panel_feedback(state: RunState) -> None:
 
         col_img, col_wc = st.columns(2)
         with col_img:
-            image_path = _creative_image_path(state, creative_id)
-            if image_path and os.path.exists(image_path):
-                st.image(image_path)
+            asset_ref = _creative_asset_ref(state, creative_id)
+            if asset_ref:
+                _render_creative_preview(state, creative_id)
             if likert:
                 st.metric("Likert Score", f"{likert.weighted_score:.2f}/5")
 
