@@ -2,7 +2,7 @@
 
 import tempfile
 
-from src.main import _recover_active_ids, print_leaderboard
+from src.main import _needs_xai, _recover_active_ids, print_leaderboard
 from src.state import (
     ImageResult,
     LikertResult,
@@ -154,6 +154,30 @@ class TestPrintLeaderboard:
         print_leaderboard(state)
         captured = capsys.readouterr()
         assert "LEADERBOARD" in captured.out
+
+
+class TestRuntimeRequirements:
+    """Tests for simple runtime requirement helpers."""
+
+    def test_upload_mode_never_needs_xai(self):
+        config = {"project": {"review_mode": "upload", "creative_type": "image"}, "seed": {"concept": ""}}
+        assert _needs_xai(config) is False
+
+    def test_hybrid_video_mode_does_not_need_xai(self):
+        config = {"project": {"review_mode": "hybrid", "creative_type": "video"}, "seed": {"concept": "brief"}}
+        assert _needs_xai(config) is False
+
+    def test_hybrid_image_mode_needs_xai_only_with_concept(self):
+        config_with_concept = {
+            "project": {"review_mode": "hybrid", "creative_type": "image"},
+            "seed": {"concept": "founder clip"},
+        }
+        config_without_concept = {
+            "project": {"review_mode": "hybrid", "creative_type": "image"},
+            "seed": {"concept": ""},
+        }
+        assert _needs_xai(config_with_concept) is True
+        assert _needs_xai(config_without_concept) is False
 
     def test_with_variants_no_rounds(self, capsys):
         """Variants without rounds still print."""

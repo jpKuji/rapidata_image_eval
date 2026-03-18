@@ -8,7 +8,14 @@ from itertools import combinations
 
 from rapidata import RapidataClient
 
+from src.rapidata_ops import (
+    build_project_filters,
+    build_validation_selections,
+    build_video_settings,
+    ensure_order_results,
+)
 from src.state import ImageResult, MatchResult
+from src.state import OrderRecord, RoundState
 
 logger = logging.getLogger("promptelo")
 
@@ -16,10 +23,13 @@ logger = logging.getLogger("promptelo")
 def run_matchups(
     image_results: list[ImageResult],
     concept: str,
-    validation_set_id: str,
+    validation_set_id: str | None,
     round_num: int,
     config: dict,
     rapi: RapidataClient,
+    round_state: RoundState,
+    run_dir: str,
+    save_checkpoint,
 ) -> list[MatchResult]:
     """Run round-robin tournament matchups via Rapidata compare order.
 
@@ -32,32 +42,51 @@ def run_matchups(
         [image_results[i].local_path, image_results[j].local_path]
         for i, j in pairs
     ]
+    private_metadata = [
+        {"left_id": left_id, "right_id": right_id, "pair_index": str(idx)}
+        for idx, (left_id, right_id) in enumerate(pair_ids)
+    ]
 
     logger.info(f"Round {round_num + 1}: {len(pairs)} matchups from {len(image_results)} images")
 
-    # Create and run the compare order
-    order = rapi.order.create_compare_order(
-        name=f"PromptELO Round {round_num + 1}",
-        instruction=config["tournament"]["instruction"],
-        datapoints=datapoints,
-        contexts=[concept] * len(pairs),
-        responses_per_datapoint=config["tournament"]["responses_per_matchup"],
+    if round_state.compare_order is None:
+        round_state.compare_order = OrderRecord(
+            stage=f"tournament_round_{round_num + 1}",
+            order_type="compare",
+            name=f"PromptELO Round {round_num + 1}",
+            creative_ids=list(round_state.variant_ids),
+            validation_set_id=validation_set_id,
+        )
+
+    filters = build_project_filters(config)
+    settings = build_video_settings([image.local_path for image in image_results])
+    selections = build_validation_selections(
         validation_set_id=validation_set_id,
-    ).run()
+        responses_per_datapoint=config["tournament"]["responses_per_matchup"],
+        config=config,
+    )
 
-    order.display_progress_bar()
-    logger.info(f"Round {round_num + 1} order completed. Opening results view...")
-    order.view()
-
-    results = order.get_results()
+    results = ensure_order_results(
+        rapi=rapi,
+        create_order=lambda: rapi.order.create_compare_order(
+            name=f"PromptELO Round {round_num + 1}",
+            instruction=config["tournament"]["instruction"],
+            datapoints=datapoints,
+            contexts=[concept] * len(pairs),
+            responses_per_datapoint=config["tournament"]["responses_per_matchup"],
+            validation_set_id=None if selections else validation_set_id,
+            filters=filters or None,
+            settings=settings or None,
+            selections=selections,
+            private_metadata=private_metadata,
+        ),
+        order_record=round_state.compare_order,
+        run_dir=run_dir,
+        raw_results_filename=f"round_{round_num + 1}_raw_results.json",
+        config=config,
+        save_checkpoint=save_checkpoint,
+    )
     logger.debug(f"Raw results: {results}")
-
-    # Also save raw results as JSON for debugging
-    results.to_json(os.path.join(
-        os.path.dirname(image_results[0].local_path),
-        "..",
-        f"round_{round_num + 1}_raw_results.json",
-    ))
 
     # Parse results into MatchResult objects
     match_results = _parse_compare_results(results, pair_ids, image_results)
@@ -78,12 +107,15 @@ def _parse_compare_results(
     match_results = []
     result_rows = results.get("results", [])
 
-    for idx, (vid_a, vid_b) in enumerate(pair_ids):
+    for idx, (fallback_vid_a, fallback_vid_b) in enumerate(pair_ids):
         if idx >= len(result_rows):
-            logger.warning(f"Missing result for pair {vid_a} vs {vid_b}")
+            logger.warning(f"Missing result for pair {fallback_vid_a} vs {fallback_vid_b}")
             continue
 
         row = result_rows[idx]
+        metadata = _extract_private_metadata(row)
+        vid_a = metadata.get("left_id", fallback_vid_a)
+        vid_b = metadata.get("right_id", fallback_vid_b)
 
         score_a, score_b = _extract_pair_scores(row, vid_a, vid_b, image_results)
 
@@ -103,6 +135,13 @@ def _parse_compare_results(
 
     logger.info(f"Parsed {len(match_results)} match results")
     return match_results
+
+
+def _extract_private_metadata(row: dict) -> dict[str, str]:
+    metadata = row.get("privateMetadata") or row.get("private_metadata") or {}
+    if isinstance(metadata, dict):
+        return {str(k): str(v) for k, v in metadata.items()}
+    return {}
 
 
 def _extract_pair_scores(

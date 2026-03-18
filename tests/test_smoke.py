@@ -39,6 +39,9 @@ class TestImports:
     def test_import_feedback(self):
         from src.feedback import run_free_text, _parse_free_text_results
 
+    def test_import_ingest(self):
+        from src.ingest import infer_creative_type, resolve_source_url, is_video_reference
+
     def test_import_main(self):
         from src.main import main, _recover_active_ids, print_leaderboard
 
@@ -57,7 +60,7 @@ class TestConfigSmoke:
     def test_config_has_all_sections(self):
         from src.utils import load_config
         config = load_config("config.yaml")
-        required = ["seed", "evolution", "tournament", "final_rating", "feedback", "image_generation", "llm"]
+        required = ["project", "inputs", "seed", "evolution", "tournament", "final_rating", "feedback", "image_generation", "llm"]
         for section in required:
             assert section in config, f"Missing config section: {section}"
 
@@ -108,6 +111,23 @@ class TestEndToEndSimulation:
     def _build_config(self) -> dict:
         """Config for a minimal 1-round, 4-variant run."""
         return {
+            "project": {
+                "review_mode": "generate",
+                "creative_type": "image",
+                "evaluation_goal": "scroll_stop",
+                "audience": {
+                    "language_filter": ["en"],
+                    "country_filter": [],
+                    "user_score_min": None,
+                    "user_score_max": None,
+                },
+                "rapidata": {
+                    "preview_orders": False,
+                    "open_results_in_browser": False,
+                    "use_validation_selection": True,
+                },
+            },
+            "inputs": {"uploaded_creatives": [], "source_urls": []},
             "seed": {"concept": "test image", "num_initial_variants": 4},
             "evolution": {"num_rounds": 1, "top_k": 2, "mutations_per_survivor": 1, "mutation_temperature": 0.9},
             "tournament": {"responses_per_matchup": 5, "instruction": "Which is better?"},

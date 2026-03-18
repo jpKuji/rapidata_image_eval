@@ -1,7 +1,25 @@
 # PromptELO Configuration
 
+project:
+  review_mode: "generate"                   # generate | upload | hybrid
+  creative_type: "image"                    # image | image_with_text | video | video_with_text
+  evaluation_goal: "scroll_stop"            # scroll_stop | clarity | install_intent
+  audience:
+    language_filter: ["en"]
+    country_filter: []
+    user_score_min: null
+    user_score_max: null
+  rapidata:
+    preview_orders: true
+    open_results_in_browser: false
+    use_validation_selection: true
+
+inputs:
+  uploaded_creatives: []                    # Populated by the dashboard for upload / hybrid runs
+  source_urls: []                           # Public TikTok / Instagram / YouTube links to import into a run
+
 seed:
-  concept: "a cozy coffee shop in winter"  # Base concept to optimize
+  concept: "a cozy coffee shop in winter"   # Base concept for generated creatives
   num_initial_variants: 6                   # Prompts to generate in round 1
 
 evolution:
@@ -11,19 +29,19 @@ evolution:
   mutation_temperature: 0.9                 # LLM creativity for mutations
 
 tournament:
-  responses_per_matchup: 25                 # Rapidata human responses per image pair
-  instruction: "Which image is more visually appealing and better captures the mood?"
+  responses_per_matchup: 25                 # Rapidata human responses per creative pair
+  instruction: "Which creative is more likely to make someone stop scrolling on TikTok?"
 
 final_rating:
-  responses_per_image: 25                   # Rapidata responses for Likert scale
-  instruction: "How visually appealing is this image?"
+  responses_per_image: 25                   # Rapidata responses for final score
+  instruction: "How strong is this creative at making someone stop scrolling?"
   scale: ["1: Poor", "2: Below average", "3: Average", "4: Good", "5: Excellent"]
   language_filter: ["en"]
 
 feedback:
-  top_n: 3                                  # How many top images to get feedback on
-  responses_per_image: 15                   # Free-text responses per image
-  instruction: "What do you like or dislike about this image? Describe in a few sentences."
+  top_n: 3                                  # How many top creatives get feedback
+  responses_per_image: 15                   # Free-text responses per creative
+  instruction: "What makes this creative likely or unlikely to stop someone while scrolling TikTok?"
   min_characters: 20                        # Minimum response length
   language_filter: ["en"]
 
