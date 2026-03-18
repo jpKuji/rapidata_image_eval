@@ -8,7 +8,7 @@ import os
 from openai import OpenAI
 
 from src.state import ImageResult, PromptVariant
-from src.utils import download_image
+from src.utils import download_image, retry_call
 
 logger = logging.getLogger("promptelo")
 
@@ -46,9 +46,12 @@ def generate_batch(
 
         logger.info(f"Generating image for variant {variant.id}: {variant.text[:60]}...")
         try:
-            response = client.images.generate(
-                model=model,
-                prompt=variant.text,
+            response = retry_call(
+                f"Image generation for {variant.id}",
+                lambda: client.images.generate(
+                    model=model,
+                    prompt=variant.text,
+                ),
             )
 
             image_url = response.data[0].url

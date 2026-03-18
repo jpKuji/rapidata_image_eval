@@ -6,7 +6,7 @@ import tempfile
 
 import pytest
 
-from src.utils import ensure_env_vars, load_config, setup_logging
+from src.utils import ensure_env_vars, load_config, normalize_config, setup_logging
 
 
 class TestLoadConfig:
@@ -15,6 +15,8 @@ class TestLoadConfig:
     def test_load_valid_config(self):
         """Load the project's config.yaml."""
         config = load_config("config.yaml")
+        assert "project" in config
+        assert "inputs" in config
         assert "seed" in config
         assert "evolution" in config
         assert "tournament" in config
@@ -26,6 +28,7 @@ class TestLoadConfig:
     def test_config_values(self):
         """Verify key config values are correct types."""
         config = load_config("config.yaml")
+        assert isinstance(config["project"]["audience"]["language_filter"], list)
         assert isinstance(config["seed"]["num_initial_variants"], int)
         assert isinstance(config["evolution"]["num_rounds"], int)
         assert isinstance(config["evolution"]["top_k"], int)
@@ -40,12 +43,25 @@ class TestLoadConfig:
     def test_load_custom_config(self):
         """Load a custom YAML file."""
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
-            f.write("key: value\nnested:\n  a: 1\n")
+            f.write("project:\n  evaluation_goal: clarity\nseed:\n  concept: test\n")
             f.flush()
             config = load_config(f.name)
         os.unlink(f.name)
-        assert config["key"] == "value"
-        assert config["nested"]["a"] == 1
+        assert config["project"]["evaluation_goal"] == "clarity"
+        assert config["final_rating"]["instruction"] == "How clearly does this creative explain what the app does?"
+
+    def test_normalize_config_fills_defaults(self):
+        config = normalize_config({"seed": {"concept": "test"}})
+        assert config["project"]["review_mode"] == "generate"
+        assert config["inputs"]["uploaded_creatives"] == []
+
+    def test_invalid_review_mode_raises(self):
+        with pytest.raises(ValueError, match="project.review_mode"):
+            normalize_config({"project": {"review_mode": "bad-mode"}})
+
+    def test_uploaded_creatives_require_asset_path(self):
+        with pytest.raises(ValueError, match="asset_path"):
+            normalize_config({"inputs": {"uploaded_creatives": [{"title": "missing path"}]}})
 
 
 class TestEnsureEnvVars:
@@ -83,6 +99,8 @@ class TestSetupLogging:
             logger.info("test message")
             log_path = os.path.join(tmpdir, "run.log")
             assert os.path.exists(log_path)
+            with open(log_path) as f:
+                assert "test message" in f.read()
 
     def test_returns_logger(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -91,10 +109,25 @@ class TestSetupLogging:
             assert logger.name == "promptelo.test_run2"
 
     def test_idempotent(self):
-        """Calling setup_logging twice doesn't duplicate handlers."""
+        """Calling setup_logging twice keeps one console handler and one file handler."""
         with tempfile.TemporaryDirectory() as tmpdir:
             logger1 = setup_logging("idem", tmpdir)
-            n_handlers = len(logger1.handlers)
             logger2 = setup_logging("idem", tmpdir)
-            assert len(logger2.handlers) == n_handlers
             assert logger1 is logger2
+
+            parent = logging.getLogger("promptelo")
+            console_handlers = [
+                handler for handler in parent.handlers
+                if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler)
+            ]
+            file_handlers = [handler for handler in parent.handlers if isinstance(handler, logging.FileHandler)]
+            assert len(console_handlers) == 1
+            assert len(file_handlers) == 1
+
+    def test_parent_logger_receives_child_logs(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            setup_logging("shared", tmpdir)
+            logging.getLogger("promptelo").info("parent-message")
+            log_path = os.path.join(tmpdir, "run.log")
+            with open(log_path) as f:
+                assert "parent-message" in f.read()

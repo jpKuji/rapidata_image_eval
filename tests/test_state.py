@@ -7,9 +7,11 @@ import tempfile
 import pytest
 
 from src.state import (
+    CreativeRecord,
     ImageResult,
     LikertResult,
     MatchResult,
+    OrderRecord,
     PromptVariant,
     RoundState,
     RoundStatus,
@@ -88,6 +90,13 @@ def test_save_and_load_state():
             match_results=[match],
             win_rates={"v1": 0.7, "v2": 0.3},
             survivor_ids=["v1"],
+            compare_order=OrderRecord(
+                stage="tournament_round_1",
+                order_type="compare",
+                order_id="order_123",
+                status="completed",
+                creative_ids=["v1", "v2"],
+            ),
         )
 
         state = RunState(
@@ -95,11 +104,23 @@ def test_save_and_load_state():
             config={"seed": {"concept": "test"}},
             concept="test concept",
             rounds=[round_state],
+            creatives={
+                "v1": CreativeRecord(
+                    id="v1",
+                    source="generated",
+                    creative_type="image",
+                    title="a prompt",
+                    prompt_text="a prompt",
+                    asset_path="/tmp/v1.jpg",
+                )
+            },
             variants={"v1": variant},
             images={"v1": image},
             final_likert={"v1": likert},
             free_text={"v1": ["great image", "love it"]},
             compare_validation_id="val_123",
+            likert_order=OrderRecord(stage="final_rating", order_type="classification", order_id="rate_1"),
+            feedback_order=OrderRecord(stage="feedback", order_type="free_text", order_id="fb_1"),
         )
 
         save_state(state, tmpdir)
@@ -110,6 +131,9 @@ def test_save_and_load_state():
         assert loaded.run_id == "test123"
         assert loaded.concept == "test concept"
         assert loaded.compare_validation_id == "val_123"
+        assert loaded.creatives["v1"].asset_path == "/tmp/v1.jpg"
+        assert loaded.likert_order.order_id == "rate_1"
+        assert loaded.feedback_order.order_id == "fb_1"
 
         assert loaded.variants["v1"].text == "a prompt"
         assert loaded.images["v1"].local_path == "/tmp/v1.jpg"
@@ -123,6 +147,7 @@ def test_save_and_load_state():
         assert rnd.match_results[0].winner_id == "v1"
         assert rnd.match_results[0].win_margin == 0.7
         assert rnd.survivor_ids == ["v1"]
+        assert rnd.compare_order.order_id == "order_123"
 
 
 def test_empty_state_roundtrip():
@@ -135,10 +160,13 @@ def test_empty_state_roundtrip():
         assert loaded.variants == {}
         assert loaded.rounds == []
         assert loaded.images == {}
+        assert loaded.creatives == {}
         assert loaded.final_likert == {}
         assert loaded.free_text == {}
         assert loaded.compare_validation_id is None
         assert loaded.classify_validation_id is None
+        assert loaded.likert_order is None
+        assert loaded.feedback_order is None
 
 
 def test_status_enum_survives_roundtrip():
@@ -241,3 +269,27 @@ def test_variant_with_none_parent():
         save_state(state, tmpdir)
         loaded = load_state(tmpdir)
         assert loaded.variants["root1"].parent_id is None
+
+
+def test_legacy_state_hydrates_creatives():
+    """Older state files without creatives should still load with creative records."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        state = RunState(
+            run_id="legacy",
+            config={},
+            concept="legacy",
+            variants={"v1": PromptVariant(id="v1", text="hello", generation=0)},
+            images={"v1": ImageResult(variant_id="v1", local_path="/tmp/legacy.jpg")},
+        )
+        save_state(state, tmpdir)
+
+        path = os.path.join(tmpdir, "state.json")
+        with open(path) as f:
+            data = json.load(f)
+        data.pop("creatives", None)
+        with open(path, "w") as f:
+            json.dump(data, f)
+
+        loaded = load_state(tmpdir)
+        assert loaded.creatives["v1"].prompt_text == "hello"
+        assert loaded.creatives["v1"].asset_path == "/tmp/legacy.jpg"

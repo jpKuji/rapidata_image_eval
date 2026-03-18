@@ -161,3 +161,18 @@ class TestParseCompareResults:
         results = {"results": [row]}
         matches = _parse_compare_results(results, [("v1", "v2")], images)
         assert matches[0].raw_result == row
+
+    def test_private_metadata_overrides_pair_order(self):
+        """privateMetadata is used when present so result mapping is explicit."""
+        images = _make_images("v1", "v2")
+        results = {
+            "results": [
+                {
+                    "privateMetadata": {"left_id": "v2", "right_id": "v1"},
+                    "summedUserScoresRatios": {"left": 0.8, "right": 0.2},
+                }
+            ]
+        }
+        matches = _parse_compare_results(results, [("v1", "v2")], images)
+        assert matches[0].winner_id == "v2"
+        assert matches[0].loser_id == "v1"

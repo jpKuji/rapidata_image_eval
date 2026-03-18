@@ -8,7 +8,7 @@ import os
 from rapidata import RapidataClient
 
 from src.imagegen import _get_client as _get_image_client
-from src.utils import download_image
+from src.utils import download_image, retry_call
 
 logger = logging.getLogger("promptelo")
 
@@ -39,7 +39,10 @@ def _generate_validation_images(
     for i, prompt_template in enumerate(_GOOD_PROMPTS):
         prompt = prompt_template.format(concept=concept)
         logger.info(f"Generating good validation image {i + 1}/3...")
-        response = client.images.generate(model=model, prompt=prompt)
+        response = retry_call(
+            f"Validation image generation good_{i}",
+            lambda prompt=prompt: client.images.generate(model=model, prompt=prompt),
+        )
         path = os.path.join(val_dir, f"good_{i}.jpg")
         download_image(response.data[0].url, path)
         good_paths.append(path)
@@ -47,7 +50,10 @@ def _generate_validation_images(
     bad_paths = []
     for i, prompt in enumerate(_BAD_PROMPTS):
         logger.info(f"Generating bad validation image {i + 1}/3...")
-        response = client.images.generate(model=model, prompt=prompt)
+        response = retry_call(
+            f"Validation image generation bad_{i}",
+            lambda prompt=prompt: client.images.generate(model=model, prompt=prompt),
+        )
         path = os.path.join(val_dir, f"bad_{i}.jpg")
         download_image(response.data[0].url, path)
         bad_paths.append(path)

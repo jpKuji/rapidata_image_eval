@@ -2,7 +2,7 @@
 
 import pytest
 
-from src.promptgen import _parse_json_array
+from src.promptgen import _normalize_prompt_list, _parse_json_array
 
 
 # --- _parse_json_array ---
@@ -73,3 +73,15 @@ class TestParseJsonArray:
     def test_rejects_array_of_objects(self):
         with pytest.raises(ValueError, match="Expected array of strings"):
             _parse_json_array('[{"prompt": "text"}]')
+
+
+class TestNormalizePromptList:
+    """Tests for prompt count and deduplication safeguards."""
+
+    def test_trims_and_deduplicates(self):
+        prompts = _normalize_prompt_list([" a ", "b", "a", ""], 2, "test")
+        assert prompts == ["a", "b"]
+
+    def test_wrong_count_raises(self):
+        with pytest.raises(ValueError, match="expected exactly 3"):
+            _normalize_prompt_list(["a", "b"], 3, "seed")

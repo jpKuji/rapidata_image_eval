@@ -10,6 +10,7 @@ import re
 from openai import OpenAI
 
 from src.state import PromptVariant
+from src.utils import retry_call
 
 logger = logging.getLogger("promptelo")
 
@@ -51,32 +52,53 @@ def _parse_json_array(text: str) -> list[str]:
     return result
 
 
+def _normalize_prompt_list(prompts: list[str], expected_count: int, label: str) -> list[str]:
+    """Deduplicate and validate prompt output from the LLM."""
+    cleaned = []
+    seen = set()
+    for prompt in prompts:
+        normalized = prompt.strip()
+        if not normalized or normalized in seen:
+            continue
+        cleaned.append(normalized)
+        seen.add(normalized)
+
+    if len(cleaned) != expected_count:
+        raise ValueError(
+            f"{label} returned {len(cleaned)} unique prompts, expected exactly {expected_count}"
+        )
+    return cleaned
+
+
 def expand_seed(concept: str, config: dict) -> list[PromptVariant]:
     """Generate diverse initial prompts from a seed concept."""
     n = config["seed"]["num_initial_variants"]
     model = config["llm"]["model"]
 
     client = _get_client(config)
-    response = client.chat.completions.create(
-        model=model,
-        max_tokens=2048,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT_SEED},
-            {
-                "role": "user",
-                "content": (
-                    f"Create {n} diverse image-generation prompts for the Grok Imagine model, "
-                    f"all based on this concept: {concept}. "
-                    "Explore different styles, lighting, composition, mood, and medium. "
-                    "Make each prompt detailed and specific to get the best results from Grok Imagine. "
-                    "Return ONLY a JSON array of prompt strings."
-                ),
-            },
-        ],
+    response = retry_call(
+        "Seed prompt generation",
+        lambda: client.chat.completions.create(
+            model=model,
+            max_tokens=2048,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT_SEED},
+                {
+                    "role": "user",
+                    "content": (
+                        f"Create {n} diverse image-generation prompts for the Grok Imagine model, "
+                        f"all based on this concept: {concept}. "
+                        "Explore different styles, lighting, composition, mood, and medium. "
+                        "Make each prompt detailed and specific to get the best results from Grok Imagine. "
+                        f"Return EXACTLY {n} prompt strings as a JSON array and do not include duplicates."
+                    ),
+                },
+            ],
+        ),
     )
 
-    text = response.choices[0].message.content
-    prompts = _parse_json_array(text)
+    text = response.choices[0].message.content or "[]"
+    prompts = _normalize_prompt_list(_parse_json_array(text), n, "Seed generation")
     logger.info(f"Generated {len(prompts)} seed prompts for concept: {concept}")
 
     return [PromptVariant.create(text=p, generation=0) for p in prompts]
@@ -115,18 +137,21 @@ def mutate(
     )
 
     client = _get_client(config)
-    response = client.chat.completions.create(
-        model=model,
-        max_tokens=2048,
-        temperature=temperature,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT_MUTATE},
-            {"role": "user", "content": user_prompt},
-        ],
+    response = retry_call(
+        "Prompt mutation",
+        lambda: client.chat.completions.create(
+            model=model,
+            max_tokens=2048,
+            temperature=temperature,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT_MUTATE},
+                {"role": "user", "content": user_prompt},
+            ],
+        ),
     )
 
-    text = response.choices[0].message.content
-    prompts = _parse_json_array(text)
+    text = response.choices[0].message.content or "[]"
+    prompts = _normalize_prompt_list(_parse_json_array(text), n, "Prompt mutation")
     logger.info(f"Generated {len(prompts)} mutated prompts")
 
     # Assign parents round-robin among survivors

@@ -1,7 +1,4 @@
-"""PromptELO — Evolutionary prompt optimization with human evaluation.
-
-CLI entrypoint for running the full evolutionary loop.
-"""
+"""PromptELO — evolutionary and hybrid creative review with Rapidata."""
 
 from __future__ import annotations
 
@@ -17,7 +14,16 @@ from src.imagegen import generate_batch, _PartialBatchError
 from src.promptgen import expand_seed, mutate
 from src.rating import run_likert
 from src.scoring import compute_win_rates, select_survivors
-from src.state import RoundState, RoundStatus, RunState, save_state, load_state
+from src.state import (
+    CreativeRecord,
+    OrderRecord,
+    PromptVariant,
+    RoundState,
+    RoundStatus,
+    RunState,
+    save_state,
+    load_state,
+)
 from src.tournament import run_matchups
 from src.utils import ensure_env_vars, load_config, setup_logging
 from src.validation import create_classification_validation, create_compare_validation
@@ -26,12 +32,28 @@ logger = logging.getLogger("promptelo")
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="PromptELO: Evolve image prompts with human feedback")
+    parser = argparse.ArgumentParser(description="PromptELO: evolve or review creatives with human feedback")
     parser.add_argument("--config", default="config.yaml", help="Path to config file")
     parser.add_argument("--resume", type=str, default=None, help="Run ID to resume")
+    parser.add_argument("--run-id", type=str, default=None, help="Explicit run ID for a new run")
     parser.add_argument("--rounds", type=int, default=None, help="Override number of rounds")
-    parser.add_argument("--dry-run", action="store_true", help="Skip Rapidata orders (LLM + image gen only)")
+    parser.add_argument("--dry-run", action="store_true", help="Skip Rapidata orders (LLM + image prep only)")
     return parser.parse_args()
+
+
+def _display_text(state: RunState, creative_id: str) -> str:
+    creative = state.creatives.get(creative_id)
+    if creative:
+        if creative.prompt_text:
+            return creative.prompt_text
+        if creative.caption_text:
+            return creative.caption_text
+        if creative.title:
+            return creative.title
+    variant = state.variants.get(creative_id)
+    if variant:
+        return variant.text
+    return creative_id
 
 
 def print_leaderboard(state: RunState) -> None:
@@ -40,45 +62,45 @@ def print_leaderboard(state: RunState) -> None:
     print("PROMPTELO LEADERBOARD")
     print("=" * 70)
 
-    # Collect all variants with their best scores
     entries = []
-    for vid, variant in state.variants.items():
-        likert = state.final_likert.get(vid)
-        # Get win rate from last round this variant participated in
+    creative_ids = list(state.creatives.keys() or state.variants.keys())
+    for creative_id in creative_ids:
+        creative = state.creatives.get(creative_id)
+        likert = state.final_likert.get(creative_id)
         win_rate = None
         for rnd in reversed(state.rounds):
-            if vid in rnd.win_rates:
-                win_rate = rnd.win_rates[vid]
+            if creative_id in rnd.win_rates:
+                win_rate = rnd.win_rates[creative_id]
                 break
 
         entries.append({
-            "id": vid,
-            "prompt": variant.text,
-            "generation": variant.generation,
+            "id": creative_id,
+            "label": _display_text(state, creative_id),
+            "generation": creative.generation if creative else 0,
+            "source": creative.source if creative else "generated",
             "win_rate": win_rate,
             "likert": likert.weighted_score if likert else None,
         })
 
-    # Sort by Likert (if available) then win rate
     entries.sort(key=lambda e: (e["likert"] or 0, e["win_rate"] or 0), reverse=True)
 
     for rank, entry in enumerate(entries, 1):
-        wr = f"{entry['win_rate']:.2f}" if entry['win_rate'] is not None else "N/A"
-        lk = f"{entry['likert']:.2f}" if entry['likert'] is not None else "N/A"
-        print(f"#{rank:2d} | Gen {entry['generation']} | WR: {wr} | Likert: {lk} | {entry['prompt'][:60]}")
+        wr = f"{entry['win_rate']:.2f}" if entry["win_rate"] is not None else "N/A"
+        lk = f"{entry['likert']:.2f}" if entry["likert"] is not None else "N/A"
+        label = entry["label"][:60]
+        print(
+            f"#{rank:2d} | {entry['source']:<9} | Gen {entry['generation']} | "
+            f"WR: {wr} | Likert: {lk} | {label}"
+        )
 
-    # Print feedback summary
     if state.free_text:
         print("\n" + "-" * 70)
         print("FREE-TEXT FEEDBACK HIGHLIGHTS")
         print("-" * 70)
-        for vid, responses in state.free_text.items():
-            variant = state.variants.get(vid)
-            if not variant:
-                continue
-            print(f"\n[{vid}] {variant.text[:60]}...")
+        for creative_id, responses in state.free_text.items():
+            print(f"\n[{creative_id}] {_display_text(state, creative_id)[:60]}...")
             for resp in responses[:3]:
-                print(f"  → {resp[:100]}")
+                print(f"  -> {resp[:100]}")
             if len(responses) > 3:
                 print(f"  ... and {len(responses) - 3} more responses")
 
@@ -86,109 +108,228 @@ def print_leaderboard(state: RunState) -> None:
 
 
 def _recover_active_ids(state: RunState) -> list[str]:
-    """Recover active variant IDs from state on resume.
-
-    After the last completed round, active_ids = survivors + any mutations
-    that were created for the next round but haven't been used yet.
-    """
+    """Recover active creative IDs from state on resume."""
     if not state.rounds:
+        if state.creatives:
+            return list(state.creatives.keys())
         return list(state.variants.keys())
 
     last_round = state.rounds[-1]
+    if last_round.status != RoundStatus.SCORED:
+        return list(last_round.variant_ids)
+
     active_ids = list(last_round.survivor_ids)
 
-    # Find mutations created for the next round: variants whose parent is
-    # a survivor and that haven't appeared in any round's variant_ids
     all_round_variant_ids = set()
-    for r in state.rounds:
-        all_round_variant_ids.update(r.variant_ids)
+    for round_state in state.rounds:
+        all_round_variant_ids.update(round_state.variant_ids)
 
-    for vid, v in state.variants.items():
-        if vid not in all_round_variant_ids and v.parent_id in last_round.survivor_ids:
-            active_ids.append(vid)
+    creative_records = state.creatives or {
+        variant_id: CreativeRecord(
+            id=variant_id,
+            source="generated",
+            creative_type="image",
+            title=variant.text[:80],
+            prompt_text=variant.text,
+            parent_id=variant.parent_id,
+            generation=variant.generation,
+        )
+        for variant_id, variant in state.variants.items()
+    }
+
+    for creative_id, creative in creative_records.items():
+        if creative_id in all_round_variant_ids:
+            continue
+        if creative.parent_id in last_round.survivor_ids:
+            active_ids.append(creative_id)
 
     return active_ids
+
+
+def _completed_round_count(state: RunState) -> int:
+    count = 0
+    for round_state in state.rounds:
+        if round_state.status == RoundStatus.SCORED:
+            count += 1
+        else:
+            break
+    return count
+
+
+def _register_generated_variants(state: RunState, variants: list[PromptVariant], creative_type: str) -> None:
+    for variant in variants:
+        state.variants[variant.id] = variant
+        image = state.images.get(variant.id)
+        state.creatives[variant.id] = CreativeRecord(
+            id=variant.id,
+            source="generated",
+            creative_type=creative_type,
+            title=variant.text[:80],
+            prompt_text=variant.text,
+            asset_path=image.local_path if image else None,
+            parent_id=variant.parent_id,
+            generation=variant.generation,
+        )
+
+
+def _register_uploaded_creatives(state: RunState, config: dict) -> bool:
+    changed = False
+    creative_type = config["project"]["creative_type"]
+    for entry in config["inputs"].get("uploaded_creatives", []):
+        creative_id = entry.get("creative_id") or uuid.uuid4().hex[:8]
+        if creative_id in state.creatives:
+            continue
+
+        asset_path = entry["asset_path"]
+        title = entry.get("title") or os.path.basename(asset_path)
+        caption_text = entry.get("caption_text", "")
+
+        state.creatives[creative_id] = CreativeRecord(
+            id=creative_id,
+            source="uploaded",
+            creative_type=entry.get("creative_type", creative_type),
+            title=title,
+            caption_text=caption_text,
+            asset_path=asset_path,
+            metadata={
+                "original_filename": os.path.basename(asset_path),
+            },
+        )
+        state.images[creative_id] = state.images.get(creative_id) or _image_result_for(creative_id, asset_path)
+        changed = True
+    return changed
+
+
+def _image_result_for(creative_id: str, asset_path: str):
+    from src.state import ImageResult
+
+    return ImageResult(variant_id=creative_id, local_path=asset_path)
+
+
+def _sync_creatives_with_images(state: RunState) -> None:
+    for creative_id, image in state.images.items():
+        creative = state.creatives.get(creative_id)
+        if creative:
+            creative.asset_path = image.local_path
+
+
+def _validate_top_k(active_ids: list[str], top_k: int) -> None:
+    if len(active_ids) < top_k:
+        raise ValueError(
+            f"evolution.top_k is {top_k}, but only {len(active_ids)} creatives are available for comparison"
+        )
+
+
+def _default_concept(config: dict) -> str:
+    concept = (config.get("seed", {}).get("concept") or "").strip()
+    if concept:
+        return concept
+    goal = config["project"]["evaluation_goal"].replace("_", " ")
+    return f"{goal} creative review"
 
 
 def main() -> None:
     args = parse_args()
     config = load_config(args.config)
-    ensure_env_vars("XAI_API_KEY")
+    review_mode = config["project"]["review_mode"]
+    creative_type = config["project"]["creative_type"]
 
     if args.rounds is not None:
         config["evolution"]["num_rounds"] = args.rounds
 
-    # Initialize or resume state
+    if review_mode != "upload" or not args.dry_run:
+        ensure_env_vars("XAI_API_KEY")
+
     if args.resume:
         run_dir = os.path.join("runs", args.resume)
         state = load_state(run_dir)
-        logger.info(f"Resumed run {state.run_id}")
+        logger.info("Resumed run %s", state.run_id)
     else:
-        run_id = uuid.uuid4().hex[:8]
+        run_id = args.run_id or uuid.uuid4().hex[:8]
+        run_dir = os.path.join("runs", run_id)
+        state_path = os.path.join(run_dir, "state.json")
+        if os.path.exists(state_path):
+            raise FileExistsError(f"Run {run_id} already exists. Use --resume {run_id} instead.")
         state = RunState(
             run_id=run_id,
             config=config,
-            concept=config["seed"]["concept"],
+            concept=_default_concept(config),
         )
-        run_dir = os.path.join("runs", run_id)
+        save_state(state, run_dir)
+
+    state.config = config
+    _sync_creatives_with_images(state)
+    if _register_uploaded_creatives(state, config):
         save_state(state, run_dir)
 
     log = setup_logging(state.run_id, run_dir)
-    log.info(f"PromptELO run {state.run_id} — concept: {state.concept}")
-    log.info(f"Config: {config['evolution']['num_rounds']} rounds, top-{config['evolution']['top_k']}")
+    log.info("PromptELO run %s — concept: %s", state.run_id, state.concept)
+    log.info(
+        "Config: %s rounds, top-%s, mode=%s, goal=%s",
+        config["evolution"]["num_rounds"],
+        config["evolution"]["top_k"],
+        review_mode,
+        config["project"]["evaluation_goal"],
+    )
 
-    if not args.dry_run:
-        rapi = RapidataClient()
-    else:
-        rapi = None
+    rapi = None if args.dry_run else RapidataClient()
 
-    # Step 1: Seed generation
-    if not state.variants:
+    if review_mode != "upload" and not state.variants:
+        if not state.concept.strip():
+            raise ValueError("seed.concept is required for generate and hybrid modes")
         log.info("Generating seed prompts...")
         variants = expand_seed(state.concept, config)
-        state.variants = {v.id: v for v in variants}
+        _register_generated_variants(state, variants, creative_type)
         save_state(state, run_dir)
-        log.info(f"Created {len(variants)} seed variants")
+        log.info("Created %s seed variants", len(variants))
 
     num_rounds = config["evolution"]["num_rounds"]
     top_k = config["evolution"]["top_k"]
-
-    # Recover active IDs (handles both fresh start and resume)
     active_ids = _recover_active_ids(state)
+    if not active_ids:
+        raise ValueError("No creatives are available to review. Provide uploads or generate variants.")
+    _validate_top_k(active_ids, top_k)
 
-    # Step 2: Main evolution loop
-    for round_num in range(len(state.rounds), num_rounds):
-        log.info(f"\n{'='*50}")
-        log.info(f"ROUND {round_num + 1}/{num_rounds}")
-        log.info(f"{'='*50}")
+    completed_rounds = _completed_round_count(state)
 
-        round_state = RoundState(
-            round_num=round_num,
-            status=RoundStatus.PENDING,
-            variant_ids=list(active_ids),
-        )
+    for round_num in range(completed_rounds, num_rounds):
+        if round_num < len(state.rounds):
+            round_state = state.rounds[round_num]
+            active_ids = list(round_state.variant_ids)
+        else:
+            round_state = RoundState(
+                round_num=round_num,
+                status=RoundStatus.PENDING,
+                variant_ids=list(active_ids),
+            )
+            state.rounds.append(round_state)
+            save_state(state, run_dir)
 
-        # a. Generate images for variants that don't have them yet
-        active_variants = [state.variants[vid] for vid in active_ids]
-        need_images = [v for v in active_variants if v.id not in state.images]
+        log.info("\n%s", "=" * 50)
+        log.info("ROUND %s/%s", round_num + 1, num_rounds)
+        log.info("%s", "=" * 50)
+
+        active_variants = [state.variants[creative_id] for creative_id in active_ids if creative_id in state.variants]
+        need_images = [variant for variant in active_variants if variant.id not in state.images]
         if need_images:
-            log.info(f"Generating {len(need_images)} new images...")
+            log.info("Generating %s new images...", len(need_images))
             try:
                 new_images = generate_batch(need_images, run_dir, config, state.images)
-            except _PartialBatchError as e:
-                # Save partial results before re-raising
-                state.images.update({img.variant_id: img for img in e.partial_results})
+            except _PartialBatchError as exc:
+                state.images.update({img.variant_id: img for img in exc.partial_results})
+                _sync_creatives_with_images(state)
                 save_state(state, run_dir)
-                log.error(f"Image generation failed after {len(e.partial_results)} images. State saved.")
-                raise e.original_error from e
+                log.error("Image generation failed after %s images. State saved.", len(exc.partial_results))
+                raise exc.original_error from exc
             state.images.update({img.variant_id: img for img in new_images})
+            _sync_creatives_with_images(state)
             round_state.status = RoundStatus.IMAGES_GENERATED
             save_state(state, run_dir)
         else:
-            log.info("All images already generated")
             round_state.status = RoundStatus.IMAGES_GENERATED
+            save_state(state, run_dir)
+            log.info("All assets already available")
 
-        # b. Create validation set (round 1 only)
         if state.compare_validation_id is None and not args.dry_run:
             log.info("Creating compare validation set...")
             state.compare_validation_id = create_compare_validation(
@@ -196,12 +337,22 @@ def main() -> None:
             )
             save_state(state, run_dir)
 
-        # c. Run tournament
         if not args.dry_run:
-            active_images = [state.images[vid] for vid in active_ids]
+            missing_assets = [creative_id for creative_id in active_ids if creative_id not in state.images]
+            if missing_assets:
+                raise ValueError(f"Missing asset paths for creatives: {', '.join(missing_assets)}")
+
+            active_images = [state.images[creative_id] for creative_id in active_ids]
             match_results = run_matchups(
-                active_images, state.concept, state.compare_validation_id,
-                round_num, config, rapi,
+                active_images,
+                state.concept,
+                state.compare_validation_id,
+                round_num,
+                config,
+                rapi,
+                round_state,
+                run_dir,
+                lambda: save_state(state, run_dir),
             )
             round_state.match_results = match_results
             round_state.status = RoundStatus.TOURNAMENT_COMPLETE
@@ -210,54 +361,50 @@ def main() -> None:
             log.info("[DRY RUN] Skipping tournament")
             match_results = []
 
-        # d. Score and select survivors
         if match_results:
             win_rates = compute_win_rates(match_results, active_ids)
             survivor_ids = select_survivors(win_rates, top_k)
         else:
-            # Dry run: pick first top_k as "survivors"
-            win_rates = {vid: 0.0 for vid in active_ids}
+            win_rates = {creative_id: 0.0 for creative_id in active_ids}
             survivor_ids = active_ids[:top_k]
 
         round_state.win_rates = win_rates
         round_state.survivor_ids = survivor_ids
         round_state.status = RoundStatus.SCORED
-
-        log.info(f"Survivors: {survivor_ids}")
-        for sid in survivor_ids:
-            wr = win_rates.get(sid, 0)
-            log.info(f"  {sid} (WR: {wr:.2f}): {state.variants[sid].text[:60]}")
-
-        # Append round BEFORE mutations so state is consistent if we crash during mutation
-        state.rounds.append(round_state)
         save_state(state, run_dir)
-        log.info(f"Round {round_num + 1} complete")
 
-        # e. Mutate (except final round)
+        log.info("Survivors: %s", survivor_ids)
+        for survivor_id in survivor_ids:
+            wr = win_rates.get(survivor_id, 0.0)
+            log.info("  %s (WR: %.2f): %s", survivor_id, wr, _display_text(state, survivor_id)[:60])
+
         if round_num < num_rounds - 1:
-            log.info("Mutating survivors...")
-            survivors = [state.variants[sid] for sid in survivor_ids]
-            mutations = mutate(
-                survivors,
-                config["evolution"]["mutations_per_survivor"],
-                state.concept,
-                win_rates,
-                config,
-            )
-            state.variants.update({m.id: m for m in mutations})
-            save_state(state, run_dir)
-            log.info(f"Created {len(mutations)} mutations")
+            generated_survivors = [state.variants[sid] for sid in survivor_ids if sid in state.variants]
+            if generated_survivors and review_mode != "upload":
+                log.info("Mutating generated survivors...")
+                mutations = mutate(
+                    generated_survivors,
+                    config["evolution"]["mutations_per_survivor"],
+                    state.concept,
+                    win_rates,
+                    config,
+                )
+                _register_generated_variants(state, mutations, creative_type)
+                save_state(state, run_dir)
+                log.info("Created %s mutations", len(mutations))
+                mutation_ids = [mutation.id for mutation in mutations]
+            else:
+                mutation_ids = []
 
-            # Next round: survivors + mutations
-            active_ids = list(survivor_ids) + [m.id for m in mutations]
+            active_ids = list(survivor_ids) + mutation_ids
+            _validate_top_k(active_ids, top_k)
         else:
             active_ids = list(survivor_ids)
 
-    # Step 3: Final Likert rating
-    final_survivor_ids = state.rounds[-1].survivor_ids if state.rounds else list(state.variants.keys())[:top_k]
+    final_survivor_ids = state.rounds[-1].survivor_ids if state.rounds else active_ids[:top_k]
 
     if not state.final_likert and not args.dry_run:
-        log.info("\nRunning final Likert rating...")
+        log.info("\nRunning final rating...")
         if state.classify_validation_id is None:
             log.info("Creating classification validation set...")
             state.classify_validation_id = create_classification_validation(
@@ -265,39 +412,70 @@ def main() -> None:
             )
             save_state(state, run_dir)
 
-        finalist_images = [state.images[sid] for sid in final_survivor_ids]
+        if state.likert_order is None:
+            state.likert_order = OrderRecord(
+                stage="final_rating",
+                order_type="classification",
+                name="PromptELO Final Rating",
+                creative_ids=list(final_survivor_ids),
+                validation_set_id=state.classify_validation_id,
+            )
+            save_state(state, run_dir)
+
+        finalist_images = [state.images[survivor_id] for survivor_id in final_survivor_ids]
         state.final_likert = run_likert(
-            finalist_images, state.concept, state.classify_validation_id, config, rapi
+            finalist_images,
+            state.concept,
+            state.classify_validation_id,
+            config,
+            rapi,
+            state.likert_order,
+            run_dir,
+            lambda: save_state(state, run_dir),
         )
         save_state(state, run_dir)
     elif args.dry_run:
-        log.info("[DRY RUN] Skipping Likert rating")
+        log.info("[DRY RUN] Skipping final rating")
 
-    # Step 4: Free-text feedback
     if not state.free_text and not args.dry_run:
         log.info("\nCollecting free-text feedback...")
 
-        # Sort finalists by Likert score, take top N
         top_n = config["feedback"]["top_n"]
         if state.final_likert:
             sorted_finalists = sorted(
                 final_survivor_ids,
-                key=lambda vid: state.final_likert[vid].weighted_score if vid in state.final_likert else 0,
+                key=lambda creative_id: state.final_likert.get(creative_id).weighted_score if creative_id in state.final_likert else 0,
                 reverse=True,
             )
         else:
-            sorted_finalists = final_survivor_ids
+            sorted_finalists = list(final_survivor_ids)
         top_ids = sorted_finalists[:top_n]
-        top_images = [state.images[vid] for vid in top_ids]
+        top_images = [state.images[creative_id] for creative_id in top_ids]
 
-        state.free_text = run_free_text(top_images, state.concept, config, rapi)
+        if state.feedback_order is None:
+            state.feedback_order = OrderRecord(
+                stage="free_text_feedback",
+                order_type="free_text",
+                name="PromptELO Qualitative Feedback",
+                creative_ids=list(top_ids),
+            )
+            save_state(state, run_dir)
+
+        state.free_text = run_free_text(
+            top_images,
+            state.concept,
+            config,
+            rapi,
+            state.feedback_order,
+            run_dir,
+            lambda: save_state(state, run_dir),
+        )
         save_state(state, run_dir)
     elif args.dry_run:
         log.info("[DRY RUN] Skipping free-text feedback")
 
-    # Step 5: Print results
     print_leaderboard(state)
-    log.info(f"\nRun data saved to: {run_dir}/")
+    log.info("\nRun data saved to: %s/", run_dir)
     print(f"\nRun `streamlit run dashboard/app.py -- --run-id {state.run_id}` to explore results")
 
 

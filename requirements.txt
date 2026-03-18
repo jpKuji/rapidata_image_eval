@@ -1,4 +1,4 @@
-rapidata>=0.5.0
+rapidata>=3.5.1,<4
 openai>=1.0.0
 streamlit>=1.30.0
 plotly>=5.18.0

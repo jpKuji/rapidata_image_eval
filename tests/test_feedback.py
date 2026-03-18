@@ -136,3 +136,15 @@ class TestParseFreeTextResults:
         }
         parsed = _parse_free_text_results(results, [_make_image("v1")])
         assert parsed["v1"] == ["from detailed"]
+
+    def test_private_metadata_maps_feedback_to_creative(self):
+        results = {
+            "results": [
+                {
+                    "privateMetadata": {"creative_id": "v2"},
+                    "aggregatedResults": ["feedback for v2"],
+                }
+            ]
+        }
+        parsed = _parse_free_text_results(results, [_make_image("v1"), _make_image("v2")])
+        assert parsed["v2"] == ["feedback for v2"]

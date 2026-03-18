@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import logging
 
-from rapidata import RapidataClient, LanguageFilter, FreeTextMinimumCharacters
+from rapidata import RapidataClient, FreeTextMinimumCharacters
 
+from src.rapidata_ops import build_project_filters, ensure_order_results
 from src.state import ImageResult
+from src.state import OrderRecord
 
 logger = logging.getLogger("promptelo")
 
@@ -16,24 +18,36 @@ def run_free_text(
     concept: str,
     config: dict,
     rapi: RapidataClient,
+    order_record: OrderRecord,
+    run_dir: str,
+    save_checkpoint,
 ) -> dict[str, list[str]]:
     """Collect free-text feedback for top images via Rapidata."""
     logger.info(f"Collecting free-text feedback for {len(top_images)} images")
 
-    order = rapi.order.create_free_text_order(
-        name="PromptELO Qualitative Feedback",
-        instruction=config["feedback"]["instruction"],
-        datapoints=[img.local_path for img in top_images],
-        responses_per_datapoint=config["feedback"]["responses_per_image"],
-        settings=[FreeTextMinimumCharacters(config["feedback"]["min_characters"])],
-        filters=[LanguageFilter(config["feedback"]["language_filter"])],
-    ).run()
+    combined_filters = build_project_filters(
+        config,
+        extra_language_codes=config["feedback"].get("language_filter", []),
+    )
 
-    order.display_progress_bar()
-    logger.info("Free-text feedback completed. Opening results view...")
-    order.view()
-
-    results = order.get_results()
+    results = ensure_order_results(
+        rapi=rapi,
+        create_order=lambda: rapi.order.create_free_text_order(
+            name="PromptELO Qualitative Feedback",
+            instruction=config["feedback"]["instruction"],
+            datapoints=[img.local_path for img in top_images],
+            contexts=[concept] * len(top_images),
+            responses_per_datapoint=config["feedback"]["responses_per_image"],
+            settings=[FreeTextMinimumCharacters(config["feedback"]["min_characters"])],
+            filters=combined_filters or None,
+            private_metadata=[{"creative_id": img.variant_id} for img in top_images],
+        ),
+        order_record=order_record,
+        run_dir=run_dir,
+        raw_results_filename="free_text_raw_results.json",
+        config=config,
+        save_checkpoint=save_checkpoint,
+    )
     logger.debug(f"Raw feedback results: {results}")
 
     return _parse_free_text_results(results, top_images)
@@ -44,16 +58,18 @@ def _parse_free_text_results(
     top_images: list[ImageResult],
 ) -> dict[str, list[str]]:
     """Parse free-text results into dict of variant_id -> list of responses."""
-    feedback = {}
     result_rows = results.get("results", [])
+    feedback_by_id = {img.variant_id: [] for img in top_images}
+    seen_ids = set()
 
-    for idx, img in enumerate(top_images):
-        if idx >= len(result_rows):
-            logger.warning(f"Missing feedback result for {img.variant_id}")
-            feedback[img.variant_id] = []
+    for idx, row in enumerate(result_rows):
+        fallback_id = top_images[idx].variant_id if idx < len(top_images) else None
+        metadata = row.get("privateMetadata") or row.get("private_metadata") or {}
+        creative_id = metadata.get("creative_id") if isinstance(metadata, dict) else None
+        if not creative_id:
+            creative_id = fallback_id
+        if not creative_id:
             continue
-
-        row = result_rows[idx]
         responses = []
 
         # Try extracting from aggregatedResults (list of strings)
@@ -69,7 +85,12 @@ def _parse_free_text_results(
                 if text and text.strip():
                     responses.append(text)
 
-        feedback[img.variant_id] = responses
-        logger.info(f"Variant {img.variant_id}: {len(responses)} feedback responses")
+        feedback_by_id[creative_id] = responses
+        seen_ids.add(creative_id)
+        logger.info(f"Variant {creative_id}: {len(responses)} feedback responses")
 
-    return feedback
+    for img in top_images:
+        if img.variant_id not in seen_ids:
+            logger.warning(f"Missing feedback result for {img.variant_id}")
+
+    return feedback_by_id

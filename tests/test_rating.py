@@ -119,3 +119,21 @@ class TestParseLikertResults:
         results = {"results": [row]}
         parsed = _parse_likert_results(results, [_make_finalist("v1")], SCALE)
         assert parsed["v1"].raw_result == row
+
+    def test_private_metadata_maps_result_to_creative(self):
+        results = {
+            "results": [
+                {
+                    "privateMetadata": {"creative_id": "v2"},
+                    "summedUserScoresRatios": {"5: Excellent": 1.0},
+                },
+                {
+                    "privateMetadata": {"creative_id": "v1"},
+                    "summedUserScoresRatios": {"1: Poor": 1.0},
+                },
+            ]
+        }
+        finalists = [_make_finalist("v1"), _make_finalist("v2")]
+        parsed = _parse_likert_results(results, finalists, SCALE)
+        assert parsed["v2"].weighted_score == 5.0
+        assert parsed["v1"].weighted_score == 1.0

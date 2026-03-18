@@ -91,8 +91,13 @@ class TestGenerateBatch:
         good_response = MagicMock()
         good_response.data = [MagicMock(url="http://example.com/img.jpg")]
 
-        # First call succeeds, second fails
-        mock_client.images.generate.side_effect = [good_response, RuntimeError("API down")]
+        # First call succeeds, second creative fails on all retries
+        mock_client.images.generate.side_effect = [
+            good_response,
+            RuntimeError("API down"),
+            RuntimeError("API down"),
+            RuntimeError("API down"),
+        ]
         mock_get_client.return_value = mock_client
 
         with tempfile.TemporaryDirectory() as tmpdir:
