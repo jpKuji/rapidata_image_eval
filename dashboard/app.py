@@ -179,6 +179,18 @@ def _launch_disabled_reason(
     return None
 
 
+def _generation_enabled(review_mode: str, creative_type: str, concept: str) -> bool:
+    if review_mode == "generate":
+        return True
+    if review_mode != "hybrid":
+        return False
+    return bool(concept.strip()) and not is_video_creative_type(creative_type)
+
+
+def _review_pool_size(uploaded_files, source_urls: list[dict]) -> int:
+    return len(uploaded_files) + len(source_urls)
+
+
 def page_start() -> None:
     """Landing page for launching hybrid creative-review runs."""
     st.title("PromptELO")
@@ -237,13 +249,6 @@ def page_start() -> None:
         help="Keep this focused. One main judgment gives cleaner Rapidata results.",
     )
 
-    concept = st.text_input(
-        "Concept or creative brief",
-        value=config.get("seed", {}).get("concept", ""),
-        placeholder="e.g. a founder using a budgeting app on a crowded subway",
-        help="Needed for generate mode. Optional in upload mode.",
-    )
-
     uploaded_files = []
     if review_mode in {"upload", "hybrid"}:
         uploaded_files = st.file_uploader(
@@ -261,29 +266,67 @@ def page_start() -> None:
         source_url_text = ""
 
     source_urls = _parse_source_urls(source_url_text, creative_type)
+    concept_default = config.get("seed", {}).get("concept", "") if review_mode == "generate" else ""
 
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        num_rounds = st.number_input(
-            "Rounds",
-            min_value=1,
-            max_value=10,
-            value=config.get("evolution", {}).get("num_rounds", 3),
-        )
-    with col2:
-        num_variants = st.number_input(
-            "Initial generated variants",
-            min_value=1,
-            max_value=20,
-            value=config.get("seed", {}).get("num_initial_variants", 6),
-        )
-    with col3:
+    if review_mode == "upload":
+        concept_label = "Optional review context"
+        concept_placeholder = "e.g. judge this like a TikTok ad for a finance app aimed at freelancers"
+        concept_help = "Optional. Use this if you want to give raters a little context about the audience or angle."
+    elif review_mode == "hybrid":
+        concept_label = "Optional context or generation brief"
+        concept_placeholder = "Leave blank to only review your uploads, or add a brief to also generate new image creatives"
+        concept_help = "Optional. Use this to guide raters, or to trigger image generation in hybrid mode."
+    else:
+        concept_label = "Concept or creative brief"
+        concept_placeholder = "e.g. a founder using a budgeting app on a crowded subway"
+        concept_help = "Needed when PromptELO should generate new creatives."
+
+    concept = st.text_input(
+        concept_label,
+        value=concept_default,
+        placeholder=concept_placeholder,
+        help=concept_help,
+    )
+    generation_enabled = _generation_enabled(review_mode, creative_type, concept)
+
+    if generation_enabled:
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            num_rounds = st.number_input(
+                "Rounds",
+                min_value=1,
+                max_value=10,
+                value=config.get("evolution", {}).get("num_rounds", 3),
+                help="Each round runs head-to-head comparisons and keeps the best creatives.",
+            )
+        with col2:
+            num_variants = st.number_input(
+                "Initial generated variants",
+                min_value=1,
+                max_value=20,
+                value=config.get("seed", {}).get("num_initial_variants", 6),
+                help="How many fresh AI-generated creatives to start with.",
+            )
+        with col3:
+            top_k = st.number_input(
+                "Survivors per round",
+                min_value=1,
+                max_value=20,
+                value=config.get("evolution", {}).get("top_k", 3),
+                help="How many creatives stay alive after each tournament round.",
+            )
+    else:
+        review_pool_size = max(1, _review_pool_size(uploaded_files, source_urls))
+        top_k_default = min(config.get("evolution", {}).get("top_k", 3), review_pool_size)
         top_k = st.number_input(
-            "Survivors per round",
+            "Top creatives to score in depth",
             min_value=1,
-            max_value=20,
-            value=config.get("evolution", {}).get("top_k", 3),
+            max_value=review_pool_size,
+            value=max(1, top_k_default),
+            help="After the first compare pass, only these top creatives move on to final scoring and written feedback.",
         )
+        num_rounds = 1
+        num_variants = config.get("seed", {}).get("num_initial_variants", 6)
 
     st.subheader("Audience")
     audience_col1, audience_col2 = st.columns(2)
