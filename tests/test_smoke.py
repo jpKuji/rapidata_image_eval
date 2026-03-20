@@ -16,7 +16,16 @@ class TestImports:
     """Verify all modules import without error."""
 
     def test_import_state(self):
-        from src.state import RunState, RoundState, PromptVariant, ImageResult, MatchResult, LikertResult, RoundStatus
+        from src.state import (
+            RunLifecycleStatus,
+            RunState,
+            RoundState,
+            PromptVariant,
+            ImageResult,
+            MatchResult,
+            LikertResult,
+            RoundStatus,
+        )
 
     def test_import_scoring(self):
         from src.scoring import compute_win_rates, select_survivors
@@ -44,6 +53,12 @@ class TestImports:
 
     def test_import_main(self):
         from src.main import main, _recover_active_ids, print_leaderboard
+
+    def test_import_worker(self):
+        from src.worker import main, pick_next_run
+
+    def test_import_dashboard_helpers(self):
+        from dashboard.view_model import estimate_workload, extract_feedback_themes
 
 
 # --- Config smoke tests ---

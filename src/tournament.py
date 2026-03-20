@@ -48,6 +48,9 @@ def run_matchups(
     ]
 
     logger.info(f"Round {round_num + 1}: {len(pairs)} matchups from {len(image_results)} images")
+    if not pairs:
+        logger.info("Skipping compare order because fewer than 2 creatives are available")
+        return []
 
     if round_state.compare_order is None:
         round_state.compare_order = OrderRecord(

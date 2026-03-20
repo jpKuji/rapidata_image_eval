@@ -4,6 +4,7 @@ project:
   review_mode: "generate"                   # generate | upload | hybrid
   creative_type: "image"                    # image | image_with_text | video | video_with_text
   evaluation_goal: "scroll_stop"            # scroll_stop | clarity | install_intent
+  review_context: ""                        # Optional context shown to human raters
   audience:
     language_filter: ["en"]
     country_filter: []

@@ -47,6 +47,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "review_mode": "generate",
         "creative_type": "image",
         "evaluation_goal": "scroll_stop",
+        "review_context": "",
         "audience": {
             "language_filter": ["en"],
             "country_filter": [],
@@ -221,6 +222,8 @@ def validate_config(config: dict[str, Any]) -> None:
         raise ValueError("project.creative_type must be one of: image, image_with_text, video, video_with_text")
     if project["evaluation_goal"] not in _GOAL_TEMPLATES:
         raise ValueError("project.evaluation_goal must be one of: scroll_stop, clarity, install_intent")
+    if not isinstance(project.get("review_context", ""), str):
+        raise ValueError("project.review_context must be a string")
 
     uploaded = config["inputs"].get("uploaded_creatives", [])
     if not isinstance(uploaded, list):
@@ -276,6 +279,11 @@ def _key_missing(raw: dict[str, Any], *path: str) -> bool:
             return True
         cursor = cursor[part]
     return False
+
+
+def get_runs_dir() -> str:
+    """Return the configured run storage directory."""
+    return os.path.abspath(os.environ.get("PROMPTELO_RUNS_DIR", "runs"))
 
 
 def ensure_env_vars(*keys: str) -> None:

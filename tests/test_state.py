@@ -14,6 +14,7 @@ from src.state import (
     OrderRecord,
     PromptVariant,
     RoundState,
+    RunLifecycleStatus,
     RoundStatus,
     RunState,
     load_state,
@@ -103,6 +104,10 @@ def test_save_and_load_state():
             run_id="test123",
             config={"seed": {"concept": "test"}},
             concept="test concept",
+            lifecycle_status=RunLifecycleStatus.RUNNING,
+            current_stage="Collecting comparisons",
+            requested_at="2026-03-20T10:00:00+00:00",
+            started_at="2026-03-20T10:01:00+00:00",
             rounds=[round_state],
             creatives={
                 "v1": CreativeRecord(
@@ -130,6 +135,8 @@ def test_save_and_load_state():
         loaded = load_state(tmpdir)
         assert loaded.run_id == "test123"
         assert loaded.concept == "test concept"
+        assert loaded.lifecycle_status == RunLifecycleStatus.RUNNING
+        assert loaded.current_stage == "Collecting comparisons"
         assert loaded.compare_validation_id == "val_123"
         assert loaded.creatives["v1"].asset_path == "/tmp/v1.jpg"
         assert loaded.likert_order.order_id == "rate_1"
@@ -167,6 +174,37 @@ def test_empty_state_roundtrip():
         assert loaded.classify_validation_id is None
         assert loaded.likert_order is None
         assert loaded.feedback_order is None
+
+
+def test_legacy_state_derives_completed_dry_run_status(tmp_path):
+    legacy = {
+        "run_id": "legacy",
+        "config": {"evolution": {"num_rounds": 1}},
+        "concept": "legacy run",
+        "rounds": [
+            {
+                "round_num": 0,
+                "status": "scored",
+                "variant_ids": ["v1"],
+                "match_results": [],
+                "win_rates": {"v1": 0.0},
+                "survivor_ids": ["v1"],
+            }
+        ],
+        "variants": {
+            "v1": {"id": "v1", "text": "prompt", "parent_id": None, "generation": 0}
+        },
+        "images": {
+            "v1": {"variant_id": "v1", "local_path": "/tmp/v1.jpg"}
+        },
+        "final_likert": {},
+        "free_text": {},
+    }
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps(legacy))
+
+    loaded = load_state(str(tmp_path))
+    assert loaded.lifecycle_status == RunLifecycleStatus.COMPLETED_DRY_RUN
 
 
 def test_status_enum_survives_roundtrip():

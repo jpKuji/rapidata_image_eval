@@ -6,6 +6,7 @@ import json
 import os
 import uuid
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
@@ -15,6 +16,16 @@ class RoundStatus(str, Enum):
     IMAGES_GENERATED = "images_generated"
     TOURNAMENT_COMPLETE = "tournament_complete"
     SCORED = "scored"
+
+
+class RunLifecycleStatus(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    WAITING_FOR_RAPIDATA = "waiting_for_rapidata"
+    COMPLETED = "completed"
+    COMPLETED_DRY_RUN = "completed_dry_run"
+    FAILED = "failed"
+    BLOCKED_MANUAL_REVIEW = "blocked_manual_review"
 
 
 @dataclass
@@ -98,6 +109,14 @@ class RunState:
     run_id: str
     config: dict
     concept: str
+    lifecycle_status: RunLifecycleStatus = RunLifecycleStatus.QUEUED
+    current_stage: str = ""
+    last_error: str | None = None
+    requested_at: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    updated_at: str | None = None
+    dry_run: bool = False
     rounds: list[RoundState] = field(default_factory=list)
     creatives: dict[str, CreativeRecord] = field(default_factory=dict)
     variants: dict[str, PromptVariant] = field(default_factory=dict)
@@ -120,6 +139,7 @@ def _to_serializable(obj: Any) -> Any:
 def save_state(state: RunState, run_dir: str) -> None:
     """Save run state to JSON file."""
     os.makedirs(run_dir, exist_ok=True)
+    state.updated_at = datetime.now(timezone.utc).isoformat()
     path = os.path.join(run_dir, "state.json")
     with open(path, "w") as f:
         json.dump(asdict(state), f, indent=2, default=_to_serializable)
@@ -159,6 +179,81 @@ def _order_record_from_dict(d: dict) -> OrderRecord:
 
 def _creative_record_from_dict(d: dict) -> CreativeRecord:
     return CreativeRecord(**d)
+
+
+def _has_pending_order(data: dict) -> bool:
+    statuses = []
+    for round_state in data.get("rounds", []):
+        if isinstance(round_state, dict):
+            compare_order = round_state.get("compare_order")
+            if isinstance(compare_order, dict):
+                statuses.append(str(compare_order.get("status", "")))
+        elif getattr(round_state, "compare_order", None):
+            statuses.append(str(round_state.compare_order.status))
+
+    for key in ("likert_order", "feedback_order"):
+        order = data.get(key)
+        if isinstance(order, dict):
+            statuses.append(str(order.get("status", "")))
+        elif order is not None:
+            statuses.append(str(order.status))
+
+    return any(status in {"created", "preview", "submitted", "processing"} for status in statuses)
+
+
+def _has_manual_review_block(data: dict) -> bool:
+    statuses = []
+    for round_state in data.get("rounds", []):
+        if isinstance(round_state, dict):
+            compare_order = round_state.get("compare_order")
+            if isinstance(compare_order, dict):
+                statuses.append(str(compare_order.get("status", "")))
+        elif getattr(round_state, "compare_order", None):
+            statuses.append(str(round_state.compare_order.status))
+
+    for key in ("likert_order", "feedback_order"):
+        order = data.get(key)
+        if isinstance(order, dict):
+            statuses.append(str(order.get("status", "")))
+        elif order is not None:
+            statuses.append(str(order.status))
+
+    return any(status in {"manualreview", "paused"} for status in statuses)
+
+
+def _derive_lifecycle_status(data: dict) -> RunLifecycleStatus:
+    if _has_manual_review_block(data):
+        return RunLifecycleStatus.BLOCKED_MANUAL_REVIEW
+    if data.get("last_error"):
+        return RunLifecycleStatus.FAILED
+
+    if _has_pending_order(data):
+        return RunLifecycleStatus.WAITING_FOR_RAPIDATA
+
+    rounds = data.get("rounds", [])
+    expected_rounds = data.get("config", {}).get("evolution", {}).get("num_rounds")
+    completed_rounds = sum(
+        1
+        for round_state in rounds
+        if (
+            isinstance(round_state, dict) and round_state.get("status") == RoundStatus.SCORED.value
+        ) or (
+            isinstance(round_state, RoundState) and round_state.status == RoundStatus.SCORED
+        )
+    )
+    dry_run = bool(data.get("dry_run"))
+    has_likert = bool(data.get("final_likert"))
+    has_feedback = bool(data.get("free_text"))
+
+    if isinstance(expected_rounds, int) and completed_rounds >= expected_rounds:
+        if dry_run or (not has_likert and not has_feedback):
+            return RunLifecycleStatus.COMPLETED_DRY_RUN
+        if has_feedback:
+            return RunLifecycleStatus.COMPLETED
+
+    if data.get("started_at"):
+        return RunLifecycleStatus.RUNNING
+    return RunLifecycleStatus.QUEUED
 
 
 def _hydrate_creatives(data: dict) -> dict[str, CreativeRecord]:
@@ -216,6 +311,14 @@ def load_state(run_dir: str) -> RunState:
     data["final_likert"] = {
         k: _likert_result_from_dict(v) for k, v in data.get("final_likert", {}).items()
     }
+    lifecycle_status = data.get("lifecycle_status")
+    if isinstance(lifecycle_status, str):
+        try:
+            data["lifecycle_status"] = RunLifecycleStatus(lifecycle_status)
+        except ValueError:
+            data["lifecycle_status"] = _derive_lifecycle_status(data)
+    else:
+        data["lifecycle_status"] = _derive_lifecycle_status(data)
     if data.get("likert_order"):
         data["likert_order"] = _order_record_from_dict(data["likert_order"])
     if data.get("feedback_order"):

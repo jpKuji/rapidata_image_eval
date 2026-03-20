@@ -1,7 +1,7 @@
 """Tests for tournament result parsing."""
 
-from src.state import ImageResult, MatchResult
-from src.tournament import _extract_pair_scores, _parse_compare_results
+from src.state import ImageResult, MatchResult, RoundState
+from src.tournament import _extract_pair_scores, _parse_compare_results, run_matchups
 
 
 def _make_images(*variant_ids: str) -> list[ImageResult]:
@@ -176,3 +176,37 @@ class TestParseCompareResults:
         matches = _parse_compare_results(results, [("v1", "v2")], images)
         assert matches[0].winner_id == "v2"
         assert matches[0].loser_id == "v1"
+
+
+def test_run_matchups_skips_compare_order_for_single_creative():
+    image = ImageResult(variant_id="v1", local_path="/tmp/v1.mp4")
+    round_state = RoundState(round_num=0, variant_ids=["v1"])
+    config = {
+        "project": {
+            "audience": {
+                "language_filter": ["en"],
+                "country_filter": [],
+                "user_score_min": None,
+                "user_score_max": None,
+            }
+        },
+        "tournament": {
+            "responses_per_matchup": 5,
+            "instruction": "Which creative is more likely to stop the scroll?",
+        },
+    }
+
+    matches = run_matchups(
+        image_results=[image],
+        concept="review this founder video",
+        validation_set_id=None,
+        round_num=0,
+        config=config,
+        rapi=None,
+        round_state=round_state,
+        run_dir="/tmp",
+        save_checkpoint=lambda: None,
+    )
+
+    assert matches == []
+    assert round_state.compare_order is None
