@@ -6,6 +6,7 @@ import logging
 import os
 from typing import Callable
 
+from dotenv import load_dotenv
 from rapidata import (
     CountryFilter,
     LabelingSelection,
@@ -20,6 +21,40 @@ from src.state import OrderRecord
 from src.ingest import is_video_reference
 
 logger = logging.getLogger("promptelo")
+
+
+def build_rapidata_client() -> RapidataClient:
+    """Build a Rapidata client, preferring explicit env credentials for hosted deployments."""
+    load_dotenv()
+
+    client_id = os.environ.get("RAPIDATA_CLIENT_ID")
+    client_secret = os.environ.get("RAPIDATA_CLIENT_SECRET")
+    environment = os.environ.get("RAPIDATA_ENVIRONMENT", "rapidata.ai")
+    oauth_scope = os.environ.get("RAPIDATA_OAUTH_SCOPE", "openid roles email")
+    cert_path = os.environ.get("RAPIDATA_CERT_PATH") or None
+
+    if bool(client_id) != bool(client_secret):
+        raise EnvironmentError(
+            "Set both RAPIDATA_CLIENT_ID and RAPIDATA_CLIENT_SECRET, or neither. "
+            "A single credential value is not enough."
+        )
+
+    if client_id and client_secret:
+        logger.info("Using Rapidata client credentials from environment variables")
+        return RapidataClient(
+            client_id=client_id,
+            client_secret=client_secret,
+            environment=environment,
+            oauth_scope=oauth_scope,
+            cert_path=cert_path,
+        )
+
+    logger.info("Using Rapidata saved credentials or interactive login flow")
+    return RapidataClient(
+        environment=environment,
+        oauth_scope=oauth_scope,
+        cert_path=cert_path,
+    )
 
 
 def build_project_filters(

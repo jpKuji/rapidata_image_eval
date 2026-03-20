@@ -76,14 +76,21 @@ python -m src.main --resume <run_id>
 
 ### Dashboard
 
+The dashboard now uses a 3-screen flow:
+
+1. **Home** — Active runs first, recent completed runs below
+2. **New Evaluation** — Guided 4-step setup wizard
+3. **Run** — Live status while queued/running, then narrative results when complete
+
 ```bash
 streamlit run dashboard/app.py
 ```
 
-The dashboard has two views:
+For the new queued workflow, start the worker in a second terminal:
 
-1. **Start page** — Choose `generate`, `upload`, or `hybrid`, set the evaluation goal, configure the audience, optionally upload creatives, paste public social-video links, and launch a run
-2. **Results page** — Explore completed or in-progress runs with 5 interactive panels
+```bash
+python -m src.worker
+```
 
 ## Architecture
 
@@ -103,7 +110,8 @@ src/
   utils.py         Config loading, logging, image download
 
 dashboard/
-  app.py           Streamlit dashboard for launch + results exploration
+  app.py           Streamlit dashboard for home, setup, status, and results
+  view_model.py    Pure dashboard helpers for presets, workload, and themes
 
 tests/             Automated test suite
 config.yaml        Default configuration
@@ -152,6 +160,7 @@ project:
   review_mode: "generate"
   creative_type: "image"
   evaluation_goal: "scroll_stop"
+  review_context: ""
   audience:
     language_filter: ["en"]
     country_filter: []
@@ -217,6 +226,16 @@ This project now demonstrates a wider hybrid-review setup on top of the Rapidata
 | Result parsing (`summedUserScoresRatios`, `detailedResults`) | `tournament.py`, `rating.py`, `feedback.py` |
 
 ## Response Budget
+
+## Docker Deployment
+
+PromptELO now includes a Docker setup for a private hosted deployment:
+
+- `web`: Streamlit UI
+- `worker`: queued-run processor
+- `caddy`: HTTPS + basic auth
+
+See [DEPLOYMENT.md](/Users/JulianPechler/CODE/rapidata_image_eval/DEPLOYMENT.md) for the bootstrap steps.
 
 | Phase | Responses per run |
 |-------|-------------------|

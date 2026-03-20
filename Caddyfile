@@ -1,0 +1,9 @@
+{$PROMPTELO_DOMAIN} {
+	encode zstd gzip
+
+	basic_auth {
+		{$PROMPTELO_BASIC_AUTH_USER} {$PROMPTELO_BASIC_AUTH_PASSWORD_HASH}
+	}
+
+	reverse_proxy web:8501
+}

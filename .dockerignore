@@ -1,0 +1,15 @@
+.git
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.DS_Store
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.env
+runs/
+.venv/
+node_modules/
+dist/
+build/

@@ -1,16 +1,22 @@
 """Tests for main module logic."""
 
+import argparse
 import tempfile
 
-from src.main import _needs_xai, _recover_active_ids, print_leaderboard
+import yaml
+
+from src.main import _load_resume_config, _needs_xai, _recover_active_ids, print_leaderboard, run_with_args
 from src.state import (
     ImageResult,
     LikertResult,
     MatchResult,
     PromptVariant,
     RoundState,
+    RunLifecycleStatus,
     RoundStatus,
     RunState,
+    load_state,
+    save_state,
 )
 
 
@@ -179,6 +185,47 @@ class TestRuntimeRequirements:
         assert _needs_xai(config_with_concept) is True
         assert _needs_xai(config_without_concept) is False
 
+
+class TestResumeConfigLoading:
+    """Tests for safe config loading on resume."""
+
+    def test_resume_prefers_saved_run_config(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state = RunState(
+                run_id="resume1",
+                config={"project": {"review_mode": "upload", "creative_type": "video"}},
+                concept="review",
+            )
+            save_state(state, tmpdir)
+            with open(f"{tmpdir}/run_config.yaml", "w") as handle:
+                handle.write("project:\n  review_mode: upload\n  creative_type: video\n")
+
+            args = argparse.Namespace(config="config.yaml")
+            config = _load_resume_config(args, tmpdir, state)
+            assert config["project"]["review_mode"] == "upload"
+            assert config["project"]["creative_type"] == "video"
+
+    def test_resume_uses_explicit_config_override(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state = RunState(
+                run_id="resume2",
+                config={"project": {"review_mode": "upload", "creative_type": "video"}},
+                concept="review",
+            )
+            save_state(state, tmpdir)
+            override_path = f"{tmpdir}/override.yaml"
+            with open(override_path, "w") as handle:
+                handle.write("project:\n  review_mode: generate\n  creative_type: image\nseed:\n  concept: hello\n")
+
+            args = argparse.Namespace(config=override_path)
+            config = _load_resume_config(args, tmpdir, state)
+            assert config["project"]["review_mode"] == "generate"
+            assert config["project"]["creative_type"] == "image"
+
+
+class TestPrintLeaderboardAdditional:
+    """Additional leaderboard printing checks."""
+
     def test_with_variants_no_rounds(self, capsys):
         """Variants without rounds still print."""
         state = RunState(
@@ -228,6 +275,83 @@ class TestRuntimeRequirements:
             free_text={"gone": ["response for deleted variant"]},
         )
         print_leaderboard(state)
-        # Should not crash
         captured = capsys.readouterr()
         assert "LEADERBOARD" in captured.out
+
+
+class TestRunLifecycle:
+    """End-to-end lifecycle checks for the runner."""
+
+    def test_dry_run_finishes_with_completed_dry_run_status(self, monkeypatch, tmp_path):
+        asset_path = tmp_path / "creative.jpg"
+        asset_path.write_bytes(b"fake-image")
+
+        config = {
+            "project": {
+                "review_mode": "upload",
+                "creative_type": "image",
+                "evaluation_goal": "scroll_stop",
+                "review_context": "Judge this like a finance ad",
+                "audience": {
+                    "language_filter": ["en"],
+                    "country_filter": [],
+                    "user_score_min": None,
+                    "user_score_max": None,
+                },
+                "rapidata": {
+                    "preview_orders": False,
+                    "open_results_in_browser": False,
+                    "use_validation_selection": True,
+                },
+            },
+            "inputs": {
+                "uploaded_creatives": [
+                    {
+                        "creative_id": "u1",
+                        "asset_path": str(asset_path),
+                        "title": "creative.jpg",
+                        "creative_type": "image",
+                    }
+                ],
+                "source_urls": [],
+            },
+            "seed": {"concept": "", "num_initial_variants": 1},
+            "evolution": {"num_rounds": 1, "top_k": 1, "mutations_per_survivor": 1, "mutation_temperature": 0.9},
+            "tournament": {"responses_per_matchup": 5, "instruction": "Which is better?"},
+            "final_rating": {
+                "responses_per_image": 5,
+                "instruction": "Rate this image",
+                "scale": ["1: Poor", "2: Below average", "3: Average", "4: Good", "5: Excellent"],
+                "language_filter": ["en"],
+            },
+            "feedback": {
+                "top_n": 1,
+                "responses_per_image": 5,
+                "instruction": "Describe this image",
+                "min_characters": 10,
+                "language_filter": ["en"],
+            },
+            "image_generation": {"model": "test-model", "base_url": "http://fake"},
+            "llm": {"provider": "anthropic", "model": "test-model"},
+        }
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(yaml.safe_dump(config, sort_keys=False))
+
+        runs_dir = tmp_path / "runs"
+        monkeypatch.setenv("PROMPTELO_RUNS_DIR", str(runs_dir))
+
+        args = argparse.Namespace(
+            config=str(config_path),
+            resume=None,
+            run_id="dryrun1",
+            rounds=None,
+            dry_run=True,
+        )
+
+        state = run_with_args(args)
+        assert state.lifecycle_status == RunLifecycleStatus.COMPLETED_DRY_RUN
+
+        loaded = load_state(str(runs_dir / "dryrun1"))
+        assert loaded.lifecycle_status == RunLifecycleStatus.COMPLETED_DRY_RUN
+        assert loaded.current_stage == "Dry run completed"
+        assert loaded.finished_at is not None
