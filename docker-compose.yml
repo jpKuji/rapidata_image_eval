@@ -1,0 +1,49 @@
+services:
+  web:
+    build: .
+    command: streamlit run dashboard/app.py --server.address=0.0.0.0 --server.port=8501
+    env_file:
+      - .env
+    environment:
+      PROMPTELO_RUNS_DIR: /data/runs
+    volumes:
+      - promptelo_runs:/data/runs
+      - promptelo_rapidata:/root/.config/rapidata
+    expose:
+      - "8501"
+    restart: unless-stopped
+
+  worker:
+    build: .
+    command: python -m src.worker --poll-interval 5
+    env_file:
+      - .env
+    environment:
+      PROMPTELO_RUNS_DIR: /data/runs
+    volumes:
+      - promptelo_runs:/data/runs
+      - promptelo_rapidata:/root/.config/rapidata
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    depends_on:
+      - web
+    environment:
+      PROMPTELO_DOMAIN: ${PROMPTELO_DOMAIN}
+      PROMPTELO_BASIC_AUTH_USER: ${PROMPTELO_BASIC_AUTH_USER}
+      PROMPTELO_BASIC_AUTH_PASSWORD_HASH: ${PROMPTELO_BASIC_AUTH_PASSWORD_HASH}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+
+volumes:
+  promptelo_runs:
+  promptelo_rapidata:
+  caddy_data:
+  caddy_config:
